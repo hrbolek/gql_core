@@ -1,0 +1,310 @@
+# Dev kontejner pro gql_ug
+#
+# Vychazi z docker-compose.ZS202627.yml v repu _uois-1, ale sluzbu gql_ug
+# nahrazuje vyvojovym kontejnerem postavenym z lokalniho Dockerfile.
+# Ostatni sluzby (entra, bridge, apollo, postgres, pgadmin, valkey) zustavaji
+# stejne jako ve stacku, takze se vyvoj odehrava proti realnemu prostredi.
+#
+# Mapovane porty na hostitele jsou zamerne minimalni. V devcontaineru
+# se vsechny sluzby oslovuji jmenem po interni siti (entra:8000,
+# apollo:3000, postgres_gql:5432, ...), takze je neni potreba publikovat.
+# Porty vyvojoveho kontejneru (8000, 5678) preposila VS Code podle
+# forwardPorts v devcontainer.json.
+#
+# Na hostiteli zustavaji publikovane jen vstupy pro prohlizec:
+#
+#   33001  entra        - login page, sem miri prohlizec
+#   33002  apollo       - gateway pro GraphQL klienty z hostu
+#
+# Ostatni sluzby (gql_office, gql_granting, gql_projects, postgres_*,
+# pgadmin, valkey, uois_bridge) publikovane porty nemaji. Kdyz je
+# potrebujete z hostu, pridejte si je docasne nebo pouzijte
+# `docker compose exec`.
+#
+# Spusteni:
+#
+#   docker compose -f .devcontainer/docker-compose.dev.yml up -d
+#
+# Uvicorn bezi s --reload, takze zmeny v ./src se projevi bez restartu.
+
+name: gql_ug_dev
+
+services:
+  # ---------------------------------------------------------------- vyvoj
+  gql_ug:
+    build:
+      context: ..
+      dockerfile: .devcontainer/Dockerfile.dev
+    # Prepis CMD: reload + debugpy pripraveny na portu 5678.
+    command:
+      - python
+      - -m
+      - debugpy
+      - --listen
+      - 0.0.0.0:5678
+      - -m
+      - uvicorn
+      - main:app
+      - --host
+      - 0.0.0.0
+      - --port
+      - "8000"
+      - --reload
+      - --reload-dir
+      - /app/src
+    environment:
+      - POSTGRES_HOST=postgres_gql:5432
+      - POSTGRES_USER=postgres
+      - POSTGRES_PASSWORD=example
+      - POSTGRES_DB=data
+      - JWTPUBLICKEYURL=http://uois_bridge:8000/oauth/publickey
+      - JWTRESOLVEUSERPATHURL=http://uois_bridge:8000/oauth/userinfo
+      - DEMO=False
+      - DEMODATA=True
+      - PYTHONUNBUFFERED=1
+      # Rust subgraph v tomto kontejneru.
+      - DATABASE_URL=postgres://postgres:example@postgres_gql:5432/data
+      - PORT=8001
+      - RUST_LOG=info
+    volumes:
+      # Zdrojovy kod z hostu, aby --reload videl zmeny.
+      - ../src:/app/src
+      - ../main.py:/app/main.py
+      - ../tests:/app/tests
+      # Rust workspace pro federovany subgraph.
+      - ../rust:/app/rust
+      # Data: stejny soubor jako pouziva stack.
+      - ../../../_uois-1/systemdata.hk2026.json:/app/systemdata.json:ro
+    healthcheck:
+      test:
+        - CMD
+        - python
+        - -c
+        - |
+          import json, urllib.request
+          req = urllib.request.Request(
+              'http://127.0.0.1:8000/gql',
+              data=json.dumps({'query': 'query{__typename}'}).encode(),
+              headers={'Content-Type': 'application/json'},
+          )
+          urllib.request.urlopen(req, timeout=20)
+      interval: 60s
+      retries: 3
+      start_period: 60s
+      timeout: 25s
+    restart: on-failure:3
+    depends_on:
+      postgres_gql:
+        condition: service_healthy
+      uois_bridge:
+        condition: service_healthy
+
+  # ------------------------------------------------------------ infrastruktura
+  entra:
+    image: ghcr.io/hrbolek/easy_entra_id-fake:v0.12.0
+    environment:
+      - TARGET_SERVER=http://uois_bridge:8000
+      - FAKE_USERS_JSON=/app/fake_users.json
+      - FAKE_LOGIN_HTML_PATH=/app/index.html
+      - FAKE_AUTH_COOKIE=fake_easy_entra_user
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/login')"]
+      interval: 60s
+      retries: 3
+      start_period: 60s
+      timeout: 10s
+    restart: on-failure:3
+    ports:
+      # Vstup pro prohlizeec: sem miri uzivatel s loginem.
+      - 33001:8000
+    depends_on:
+      - uois_bridge
+
+  uois_bridge:
+    image: hrbolek/uois_bridge:latest
+    environment:
+      - DEMO=True
+      - DEMODATA=True
+      - POSTGRES_HOST=postgres_credentials:5432
+      - POSTGRES_USER=postgres
+      - POSTGRES_PASSWORD=example
+      - POSTGRES_DB=data
+      - GQL_PROXY=http://apollo:3000/api/gql/
+      - SPA_CATALOG_URL=http://spa_catalog:8000
+      - LOGOUT_URL=/fake-logout
+      - SALT=fe1c71b2-74c0-41e5-978f-eecbffac7418
+      - ADMIN_DEFAULT_EMAIL=john.newbie@world.com
+      - ADMIN_DEFAULT_PASSWORD=john.newbie@world.com
+      - |
+        LOCAL_USER_MAP_JSON={
+          "97c80a87-8206-4845-98df-2af25ed33916": "51d101a0-81f1-44ca-8366-6cf51432e8d6"
+        }
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/health')"]
+      interval: 60s
+      retries: 3
+      start_period: 60s
+      timeout: 10s
+    restart: on-failure:3
+    volumes:
+      - ../../../_uois-1/systemdata.hk2026.json:/app/systemdata.json:ro
+      - ../../../_uois-1/uois_bridge/index.html:/app/index.html:ro
+    depends_on:
+      - postgres_credentials
+      - spa_catalog
+
+  spa_catalog:
+    image: hrbolek/spa-catalog:latest
+
+  apollo:
+    image: hrbolek/apollo_federation
+    environment:
+      - PORT=3000
+      - |
+        SERVICES=
+        [
+          {"name": "ug", "url": "http://gql_ug:8000/gql"},
+          {"name": "office", "url": "http://gql_office:8000/gql"},
+          {"name": "granting", "url": "http://gql_granting:8000/gql"},
+          {"name": "projects", "url": "http://gql_projects:8000/gql"}
+        ]
+    healthcheck:
+      interval: 60s
+      retries: 3
+      start_period: 60s
+      timeout: 10s
+    restart: on-failure:3
+    ports:
+      # Vstup pro GraphQL klienty z hostu (Altair, Postman, ...).
+      - 33002:3000
+    depends_on:
+      - gql_ug
+      - gql_office
+      - gql_granting
+      - gql_projects
+
+  gql_office:
+    image: hrbolek/gql_office:0.12.0
+    environment:
+      - POSTGRES_HOST=postgres_gql:5432
+      - POSTGRES_USER=postgres
+      - POSTGRES_PASSWORD=example
+      - POSTGRES_DB=data
+      - GQLUG_ENDPOINT_URL=http://gql_ug:8000/gql
+      - DEMO=False
+      - DEMODATA=True
+    healthcheck:
+      test: ["CMD", "python", "-c", "import json,urllib.request; req=urllib.request.Request('http://localhost:8000/gql', data=json.dumps({'query':'query{__typename}'}).encode(), headers={'Content-Type':'application/json'}); urllib.request.urlopen(req, timeout=8)"]
+      interval: 60s
+      retries: 3
+      start_period: 60s
+      timeout: 10s
+    restart: on-failure:3
+    volumes:
+      - ../../../_uois-1/systemdata.hk2026.json:/app/systemdata.json:ro
+    depends_on:
+      - postgres_gql
+      - gql_ug
+
+  gql_granting:
+    image: hrbolek/gql_granting:0.12.0
+    environment:
+      - POSTGRES_HOST=postgres_gql:5432
+      - POSTGRES_USER=postgres
+      - POSTGRES_PASSWORD=example
+      - POSTGRES_DB=data
+      - GQLUG_ENDPOINT_URL=http://gql_ug:8000/gql
+      - DEMO=False
+      - DEMODATA=True
+    healthcheck:
+      test: ["CMD", "python", "-c", "import json,urllib.request; req=urllib.request.Request('http://localhost:8000/gql', data=json.dumps({'query':'query{__typename}'}).encode(), headers={'Content-Type':'application/json'}); urllib.request.urlopen(req, timeout=8)"]
+      interval: 60s
+      retries: 3
+      start_period: 60s
+      timeout: 10s
+    restart: on-failure:3
+    volumes:
+      - ../../../_uois-1/systemdata.hk2026.json:/app/systemdata.json:ro
+    depends_on:
+      - postgres_gql
+      - gql_ug
+
+  gql_projects:
+    image: hrbolek/gql_projects:0.12.0
+    environment:
+      - POSTGRES_HOST=postgres_gql:5432
+      - POSTGRES_USER=postgres
+      - POSTGRES_PASSWORD=example
+      - POSTGRES_DB=data
+      - GQLUG_ENDPOINT_URL=http://gql_ug:8000/gql
+      - DEMO=False
+      - DEMODATA=True
+    healthcheck:
+      test: ["CMD", "python", "-c", "import json,urllib.request; req=urllib.request.Request('http://localhost:8000/gql', data=json.dumps({'query':'query{__typename}'}).encode(), headers={'Content-Type':'application/json'}); urllib.request.urlopen(req, timeout=8)"]
+      interval: 60s
+      retries: 3
+      start_period: 60s
+      timeout: 10s
+    restart: on-failure:3
+    volumes:
+      - ../../../_uois-1/systemdata.hk2026.json:/app/systemdata.json:ro
+    depends_on:
+      - postgres_gql
+      - gql_ug
+
+  postgres_gql:
+    image: postgres
+    environment:
+      - POSTGRES_USER=postgres
+      - POSTGRES_PASSWORD=example
+      - POSTGRES_DB=data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready"]
+      interval: 60s
+      timeout: 10s
+      retries: 5
+    restart: on-failure:3
+
+  postgres_credentials:
+    image: postgres
+    environment:
+      - POSTGRES_USER=postgres
+      - POSTGRES_PASSWORD=example
+      - POSTGRES_DB=data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready"]
+      interval: 60s
+      timeout: 10s
+      retries: 5
+    restart: on-failure:3
+
+  pgadmin:
+    image: dpage/pgadmin4
+    restart: always
+    environment:
+      - PGADMIN_DEFAULT_EMAIL=anoyne@anywhere.com
+      - PGADMIN_DEFAULT_PASSWORD=example
+      - PGADMIN_SERVER_JSON_FILE=/pgadmin4/servers.json
+      - PGADMIN_REPLACE_SERVERS_ON_STARTUP=True
+      - PGPASS_FILE=/pgadmin4/pgpass
+    entrypoint:
+      - /bin/sh
+      - -c
+      - |
+        storage="/var/lib/pgadmin/storage/$$(echo "$$PGADMIN_DEFAULT_EMAIL" | tr '@' '_')"
+        mkdir -p "$$storage"
+        cp /pgadmin4/pgpass "$$storage/.pgpass"
+        chmod 600 "$$storage/.pgpass"
+        exec /entrypoint.sh
+    volumes:
+      - ../../../_uois-1/pgadmin/servers.json:/pgadmin4/servers.json:ro
+      - ../../../_uois-1/pgadmin/pgpass:/pgadmin4/pgpass:ro
+    healthcheck:
+      test: ["CMD", "wget", "-O", "-", "http://localhost:80/misc/ping"]
+      interval: 60s
+      timeout: 10s
+      retries: 5
+
+  valkey:
+    image: valkey/valkey:9.0.3-alpine
+    restart: always

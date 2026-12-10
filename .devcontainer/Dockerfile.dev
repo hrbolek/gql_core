@@ -1,0 +1,137 @@
+# syntax=docker/dockerfile:1
+#
+# gql_ug — vyvojova varianta image.
+#
+# Vychazi z produkcniho Dockerfile, ale pridava vyvojove zavislosti
+# (debugpy, pytest, ...) a nechava kod menit pres bind mount.
+#
+# Navic obsahuje Rust toolchain, aby se v tom samem kontejneru dal
+# vyvijet federovany GraphQL subgraph v Rustu (async-graphql + sqlx).
+#
+# Pouziva se pouze z .devcontainer/docker-compose.dev.yml.
+
+ARG PYTHON_IMAGE=python:3.13-slim-bookworm
+ARG RUST_VERSION=1.100.1
+
+###############################################################
+# Python zavislosti
+###############################################################
+FROM ${PYTHON_IMAGE} AS builder
+
+ENV PYTHONDONTWRITEBYTECODE=1 \
+    PYTHONUNBUFFERED=1 \
+    PIP_DISABLE_PIP_VERSION_CHECK=1 \
+    PIP_NO_CACHE_DIR=1
+
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends \
+        build-essential \
+        libffi-dev \
+        libssl-dev \
+        pkg-config \
+    && rm -rf /var/lib/apt/lists/*
+
+RUN python -m venv /opt/venv
+ENV PATH=/opt/venv/bin:$PATH
+
+WORKDIR /build
+COPY requirements.txt requirements-dev.txt ./
+# Produkcni zavislosti plus vyvojove (debugpy, pytest, aiosqlite, ...).
+RUN pip install -r requirements.txt \
+    && pip install -r requirements-dev.txt
+
+###############################################################
+# Rust toolchain
+###############################################################
+# Samostatna stage, aby se pri zmene Python zavislosti
+# neznovu stavelo cele Rust prostredi.
+FROM ${PYTHON_IMAGE} AS rust
+
+ARG RUST_VERSION
+
+ENV RUSTUP_HOME=/usr/local/rustup \
+    CARGO_HOME=/usr/local/cargo \
+    PATH=/usr/local/cargo/bin:$PATH
+
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends \
+        ca-certificates \
+        curl \
+        # Build skripty crate (libc, thiserror, ...) potrebuji C linker.
+        build-essential \
+        pkg-config \
+        libssl-dev \
+    && rm -rf /var/lib/apt/lists/*
+
+# --profile minimal: bez dokumentace a zdrojaku, staci pro build i rust-analyzer.
+RUN curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs \
+    | sh -s -- -y --no-modify-path --profile minimal --default-toolchain ${RUST_VERSION}
+
+# rustfmt a clippy pro formatovani a lintovani, rust-src pro rust-analyzer.
+RUN rustup component add rustfmt clippy rust-src
+
+# Nastroje pro kazdodenni praci s crate.
+# sqlx-cli s rustls, aby nepotreboval openssl.
+RUN cargo install --locked cargo-watch cargo-nextest \
+    && cargo install --locked sqlx-cli --no-default-features --features rustls,postgres
+
+###############################################################
+# Runtime
+###############################################################
+FROM ${PYTHON_IMAGE} AS runtime
+
+ENV PYTHONDONTWRITEBYTECODE=1 \
+    PYTHONUNBUFFERED=1 \
+    PATH=/opt/venv/bin:/usr/local/cargo/bin:$PATH \
+    RUSTUP_HOME=/usr/local/rustup \
+    CARGO_HOME=/usr/local/cargo \
+    # Cilovy adresar pro cargo. Zamerne MIMO bind mount /app/rust,
+    # aby build artefakty nepadaly na hostovsky disk a aby se
+    # Windows a Linux artefakty nemichaly.
+    CARGO_TARGET_DIR=/opt/cargo-target
+
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends \
+        ca-certificates \
+        libstdc++6 \
+        procps \
+        curl \
+        # Linker a hlavicky pro build nativnich crate.
+        build-essential \
+        pkg-config \
+        libssl-dev \
+        # bindgen potrebuje libclang.
+        clang \
+        libclang-dev \
+        # CodeLLDB a lldb CLI pro ladeni Rustu.
+        lldb \
+        # cargo potrebuje git pro git zavislosti.
+        git \
+    && rm -rf /var/lib/apt/lists/*
+
+COPY --from=builder /opt/venv /opt/venv
+COPY --from=rust /usr/local/rustup /usr/local/rustup
+COPY --from=rust /usr/local/cargo /usr/local/cargo
+
+WORKDIR /app
+
+# Kod se v dev rezimu mountuje z hostu, ale nechame v image kopii,
+# aby kontejner fungoval i bez mountu.
+COPY . /app
+COPY systemdata.min.json /app/systemdata.json
+
+RUN groupadd --system app \
+    && useradd --system --gid app --home-dir /app --shell /usr/sbin/nologin app \
+    && mkdir -p /opt/cargo-target \
+    && chown -R app:app /app /opt/cargo-target \
+    # Uzivatel app musi moci zapisovat do CARGO_HOME a RUSTUP_HOME,
+    # jinak nepujde `cargo add`, `rustup component add` ani cache.
+    && chown -R app:app /usr/local/cargo /usr/local/rustup
+
+USER app
+
+EXPOSE 8000 5678 8001
+
+# V dev rezimu nema smysl healthcheck z image: uvicorn bezi s --reload
+# a start muze trvat dele. Compose si definuje vlastni.
+CMD ["uvicorn", "main:app", "--host", "0.0.0.0", "--port", "8000"]
