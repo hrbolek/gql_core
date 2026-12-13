@@ -1,9 +1,13 @@
-# Dev kontejner pro gql_ug
+# Dev kontejner pro gql_core
 #
-# Vychazi z docker-compose.ZS202627.yml v repu _uois-1, ale sluzbu gql_ug
+# Vychazi z docker-compose stacku v repu _uois-1, ale sluzbu gql_ug
 # nahrazuje vyvojovym kontejnerem postavenym z lokalniho Dockerfile.
 # Ostatni sluzby (entra, bridge, apollo, postgres, pgadmin, valkey) zustavaji
 # stejne jako ve stacku, takze se vyvoj odehrava proti realnemu prostredi.
+#
+# Vyvojovy kontejner sam nic nespousti (command: sleep infinity). Je to jen
+# Python prostredi s nainstalovanymi zavislostmi; aplikaci spoustite rucne
+# z terminalu VS Code.
 #
 # Mapovane porty na hostitele jsou zamerne minimalni. V devcontaineru
 # se vsechny sluzby oslovuji jmenem po interni siti (entra:8000,
@@ -16,42 +20,28 @@
 #   33001  entra        - login page, sem miri prohlizec
 #   33002  apollo       - gateway pro GraphQL klienty z hostu
 #
-# Ostatni sluzby (gql_office, gql_granting, gql_projects, postgres_*,
-# pgadmin, valkey, uois_bridge) publikovane porty nemaji. Kdyz je
-# potrebujete z hostu, pridejte si je docasne nebo pouzijte
-# `docker compose exec`.
+# Ostatni sluzby (postgres_*, pgadmin, valkey, uois_bridge) publikovane
+# porty nemaji. Kdyz je potrebujete z hostu, pridejte si je docasne nebo
+# pouzijte `docker compose exec`.
 #
 # Spusteni:
 #
 #   docker compose -f .devcontainer/docker-compose.dev.yml up -d
-#
-# Uvicorn bezi s --reload, takze zmeny v ./src se projevi bez restartu.
 
-name: gql_ug_dev
+name: gql_core_dev
 
 services:
   # ---------------------------------------------------------------- vyvoj
-  gql_ug:
+  gql_core:
     build:
       context: ..
       dockerfile: .devcontainer/Dockerfile.dev
-    # Prepis CMD: reload + debugpy pripraveny na portu 5678.
-    command:
-      - python
-      - -m
-      - debugpy
-      - --listen
-      - 0.0.0.0:5678
-      - -m
-      - uvicorn
-      - main:app
-      - --host
-      - 0.0.0.0
-      - --port
-      - "8000"
-      - --reload
-      - --reload-dir
-      - /app/src
+    # Kontejner nic nespousti, je to jen Python prostredi.
+    # Aplikaci spoustite rucne z terminalu VS Code, napr.:
+    #   uvicorn main:app --host 0.0.0.0 --port 8000 --reload --reload-dir /app/src
+    # nebo s debuggerem:
+    #   python -m debugpy --listen 0.0.0.0:5678 -m uvicorn main:app --host 0.0.0.0 --port 8000 --reload
+    command: ["sleep", "infinity"]
     environment:
       - POSTGRES_HOST=postgres_gql:5432
       - POSTGRES_USER=postgres
@@ -62,41 +52,12 @@ services:
       - DEMO=False
       - DEMODATA=True
       - PYTHONUNBUFFERED=1
-      # Rust subgraph v tomto kontejneru.
-      - DATABASE_URL=postgres://postgres:example@postgres_gql:5432/data
-      - PORT=8001
-      - RUST_LOG=info
     volumes:
-      # Zdrojovy kod z hostu, aby --reload videl zmeny.
-      - ../src:/app/src
-      - ../main.py:/app/main.py
-      - ../tests:/app/tests
-      # Rust workspace pro federovany subgraph.
-      - ../rust:/app/rust
-      # Data: stejny soubor jako pouziva stack.
-      - ../../../_uois-1/systemdata.hk2026.json:/app/systemdata.json:ro
-    healthcheck:
-      test:
-        - CMD
-        - python
-        - -c
-        - |
-          import json, urllib.request
-          req = urllib.request.Request(
-              'http://127.0.0.1:8000/gql',
-              data=json.dumps({'query': 'query{__typename}'}).encode(),
-              headers={'Content-Type': 'application/json'},
-          )
-          urllib.request.urlopen(req, timeout=20)
-      interval: 60s
-      retries: 3
-      start_period: 60s
-      timeout: 25s
-    restart: on-failure:3
+      # Cely repo z hostu, aby byly videt zmeny i nove soubory (main.py, tests).
+      - ..:/app
+    restart: unless-stopped
     depends_on:
       postgres_gql:
-        condition: service_healthy
-      uois_bridge:
         condition: service_healthy
 
   # ------------------------------------------------------------ infrastruktura
@@ -163,10 +124,7 @@ services:
       - |
         SERVICES=
         [
-          {"name": "ug", "url": "http://gql_ug:8000/gql"},
-          {"name": "office", "url": "http://gql_office:8000/gql"},
-          {"name": "granting", "url": "http://gql_granting:8000/gql"},
-          {"name": "projects", "url": "http://gql_projects:8000/gql"}
+          {"name": "ug", "url": "http://gql_core:8000/gql"}
         ]
     healthcheck:
       interval: 60s
@@ -178,79 +136,9 @@ services:
       # Vstup pro GraphQL klienty z hostu (Altair, Postman, ...).
       - 33002:3000
     depends_on:
-      - gql_ug
-      - gql_office
-      - gql_granting
-      - gql_projects
+      - gql_core
 
-  gql_office:
-    image: hrbolek/gql_office:0.12.0
-    environment:
-      - POSTGRES_HOST=postgres_gql:5432
-      - POSTGRES_USER=postgres
-      - POSTGRES_PASSWORD=example
-      - POSTGRES_DB=data
-      - GQLUG_ENDPOINT_URL=http://gql_ug:8000/gql
-      - DEMO=False
-      - DEMODATA=True
-    healthcheck:
-      test: ["CMD", "python", "-c", "import json,urllib.request; req=urllib.request.Request('http://localhost:8000/gql', data=json.dumps({'query':'query{__typename}'}).encode(), headers={'Content-Type':'application/json'}); urllib.request.urlopen(req, timeout=8)"]
-      interval: 60s
-      retries: 3
-      start_period: 60s
-      timeout: 10s
-    restart: on-failure:3
-    volumes:
-      - ../../../_uois-1/systemdata.hk2026.json:/app/systemdata.json:ro
-    depends_on:
-      - postgres_gql
-      - gql_ug
 
-  gql_granting:
-    image: hrbolek/gql_granting:0.12.0
-    environment:
-      - POSTGRES_HOST=postgres_gql:5432
-      - POSTGRES_USER=postgres
-      - POSTGRES_PASSWORD=example
-      - POSTGRES_DB=data
-      - GQLUG_ENDPOINT_URL=http://gql_ug:8000/gql
-      - DEMO=False
-      - DEMODATA=True
-    healthcheck:
-      test: ["CMD", "python", "-c", "import json,urllib.request; req=urllib.request.Request('http://localhost:8000/gql', data=json.dumps({'query':'query{__typename}'}).encode(), headers={'Content-Type':'application/json'}); urllib.request.urlopen(req, timeout=8)"]
-      interval: 60s
-      retries: 3
-      start_period: 60s
-      timeout: 10s
-    restart: on-failure:3
-    volumes:
-      - ../../../_uois-1/systemdata.hk2026.json:/app/systemdata.json:ro
-    depends_on:
-      - postgres_gql
-      - gql_ug
-
-  gql_projects:
-    image: hrbolek/gql_projects:0.12.0
-    environment:
-      - POSTGRES_HOST=postgres_gql:5432
-      - POSTGRES_USER=postgres
-      - POSTGRES_PASSWORD=example
-      - POSTGRES_DB=data
-      - GQLUG_ENDPOINT_URL=http://gql_ug:8000/gql
-      - DEMO=False
-      - DEMODATA=True
-    healthcheck:
-      test: ["CMD", "python", "-c", "import json,urllib.request; req=urllib.request.Request('http://localhost:8000/gql', data=json.dumps({'query':'query{__typename}'}).encode(), headers={'Content-Type':'application/json'}); urllib.request.urlopen(req, timeout=8)"]
-      interval: 60s
-      retries: 3
-      start_period: 60s
-      timeout: 10s
-    restart: on-failure:3
-    volumes:
-      - ../../../_uois-1/systemdata.hk2026.json:/app/systemdata.json:ro
-    depends_on:
-      - postgres_gql
-      - gql_ug
 
   postgres_gql:
     image: postgres

@@ -15,6 +15,22 @@ class DatabaseSettings:
     make_drop: bool = False
     make_up: bool = True
     seed_data: bool = True
+    #: Refuse to start when the materialized paths disagree with ``parent_id``.
+    #: A pilot deployment must not serve authorization decisions derived from a
+    #: broken topology, so this is on by default.
+    check_paths: bool = True
+
+
+class TopologyError(RuntimeError):
+    """The item tree is inconsistent, so the service refuses to start."""
+
+    def __init__(self, problems: list[dict]):
+        self.problems = problems
+        preview = ", ".join(str(problem["item_id"]) for problem in problems[:5])
+        super().__init__(
+            f"{len(problems)} item(s) have an inconsistent materialized path: {preview}"
+            + (" ..." if len(problems) > 5 else "")
+        )
 
 
 class DatabaseRuntime:
@@ -61,11 +77,40 @@ class DatabaseRuntime:
         self._session_maker = session_maker
         self._settings = settings
 
-        if settings.seed_data:
-            from src.DBDefinitions.seed import init_database_data
-            await init_database_data(session_maker)
+        try:
+            if settings.seed_data:
+                from src.DBDefinitions.seed import init_database_data
+                await init_database_data(session_maker)
+
+            if settings.check_paths:
+                await self._verify_topology()
+        except BaseException:
+            # A refused start must not leave a half-started runtime behind: the
+            # engine would stay open and the next start() would return it as if
+            # the service were healthy.
+            await self.stop()
+            raise
 
         return self._session_maker
+
+    async def _verify_topology(self) -> None:
+        """Refuse to serve when the item tree is inconsistent.
+
+        ``path`` is derived from ``parent_id`` and the authorization queries
+        read it. A stale path would make the forward and reverse lookups
+        disagree, so a pilot deployment checks the topology once at startup and
+        stops instead of answering from damaged data.
+        """
+        from src.Dataloaders import LoaderMap
+        from src.ServiceDefinitions import ServiceContext
+        from src.ServiceDefinitions.Domain_Core.ItemService import ItemService
+
+        async with self.session() as session:
+            ctx = ServiceContext(loaders=LoaderMap(session), session=session)
+            problems = await ItemService.CheckPaths(ctx)
+
+        if problems:
+            raise TopologyError(problems)
 
     @contextlib.asynccontextmanager
     async def session(self) -> typing.AsyncIterator[AsyncSession]:

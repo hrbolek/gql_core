@@ -3,27 +3,34 @@ from __future__ import annotations
 import datetime
 import json
 import os
+import sys
 import uuid
 
 from uoishelpers.feeders import ImportModels
 
 from src.DBDefinitions import (
     GroupModel,
-    GroupTypeModel,
-    MembershipModel,
+    ItemModel,
+    ItemTypeModel,
+    LinkModel,
+    OperationModel,
     RoleModel,
     RoleTypeModel,
-    StateMachineCategoryModel,
-    StateMachineModel,
-    StateMachineTypeModel,
-    StateModel,
-    StateTransitionModel,
+    RoleTypeOperationModel,
     UserModel,
-    UserTypeModel,
 )
 
 
-def get_demodata():
+SYSTEMDATA_PATH = os.environ.get("SYSTEMDATA_PATH", "./systemdata.json")
+
+
+def get_demodata(path: str | None = None):
+    """Loads the seed file. A missing file means "nothing to seed"."""
+    path = path or SYSTEMDATA_PATH
+    if not os.path.exists(path):
+        print(f"seed file '{path}' not found, skipping seed data", file=sys.stderr, flush=True)
+        return {}
+
     def datetime_parser(json_dict):
         for (key, value) in json_dict.items():
             if key in ["startdate", "enddate", "lastchange", "created"]:
@@ -49,7 +56,7 @@ def get_demodata():
 
         return json_dict
 
-    with open("./systemdata.json", "r", encoding="utf-8") as f:
+    with open(path, "r", encoding="utf-8") as f:
         jsonData = json.load(f, object_hook=datetime_parser)
 
     return jsonData
@@ -57,23 +64,26 @@ def get_demodata():
 
 def _type_models():
     return [
-        GroupTypeModel,
+        ItemTypeModel,
         RoleTypeModel,
-        UserTypeModel,
-        StateMachineCategoryModel,
-        StateMachineTypeModel,
+        OperationModel,
     ]
 
 
 def _demo_models():
     return [
-        StateMachineModel,
+        ItemModel,
+        LinkModel,
+        RoleModel,
+        RoleTypeOperationModel,
+    ]
+
+
+def _foreign_models():
+    """Models of a foreign domain, seeded from their own metadata."""
+    return [
         UserModel,
         GroupModel,
-        RoleModel,
-        StateModel,
-        StateTransitionModel,
-        MembershipModel,
     ]
 
 
@@ -84,8 +94,12 @@ async def initDB(asyncSessionMaker):
     dbModels = _type_models()
     if DEMODATA:
         dbModels.extend(_demo_models())
+        dbModels.extend(_foreign_models())
 
     jsonData = get_demodata()
+    if not jsonData:
+        return
+
     await ImportModels(asyncSessionMaker, dbModels, jsonData)
 
 
@@ -100,18 +114,13 @@ async def backupDB(asyncSessionMaker, filename="./systemdata.backup.json"):
     import sqlalchemy
 
     dbModels = [
-        GroupTypeModel,
+        ItemTypeModel,
         RoleTypeModel,
-        UserTypeModel,
-        StateMachineCategoryModel,
-        StateMachineTypeModel,
-        StateMachineModel,
-        UserModel,
-        GroupModel,
+        OperationModel,
+        ItemModel,
+        LinkModel,
         RoleModel,
-        StateModel,
-        StateTransitionModel,
-        MembershipModel,
+        RoleTypeOperationModel,
     ]
     data = {}
     async with asyncSessionMaker() as session:

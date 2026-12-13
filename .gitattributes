@@ -1,0 +1,3 @@
+# Skripty v .devcontainer musi mit LF, jinak je bash v kontejneru nevykona.
+*.sh text eol=lf
+Dockerfile* text eol=lf

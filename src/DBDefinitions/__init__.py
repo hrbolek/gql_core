@@ -1,31 +1,24 @@
 import os
+import sys
 
 import sqlalchemy
 from sqlalchemy import create_engine
 from sqlalchemy.orm import Session, sessionmaker
 from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
 
-from .BaseModel import BaseDBModel, BaseModel, IDType, UUIDColumn, UUIDFKey
+from .BaseModel import BareBase, BaseDBModel, BaseModel, ForeignBaseDBModel, IDType, UUIDColumn, UUIDFKey
 from .Domain_Core import (
-    GroupCategoryModel,
-    GroupModel,
-    GroupTypeModel,
-    MembershipModel,
-    RoleCategoryModel,
+    ItemModel,
+    ItemTypeModel,
+    LinkModel,
+    OperationModel,
     RoleModel,
-    RoleTypeListModel,
-    RoleTypeListNameModel,
     RoleTypeModel,
-    UserModel,
-    UserTypeModel,
-    createGroupPaths,
+    RoleTypeOperationModel,
 )
-from .Domain_State import (
-    StateMachineCategoryModel,
-    StateMachineModel,
-    StateMachineTypeModel,
-    StateModel,
-    StateTransitionModel,
+from .Domain_UG import (
+    GroupModel,
+    UserModel,
 )
 
 
@@ -41,31 +34,49 @@ def startSyncEngine(connectionstring=None) -> Session:
     return sessionMaker
 
 
+def _engineOptions(connectionstring: str) -> dict:
+    """Pool options are only valid for server based dialects.
+
+    SQLite (used by tests through aiosqlite) rejects ``pool_size`` and
+    ``max_overflow``, so they are applied only where they make sense.
+    """
+    if connectionstring.startswith("sqlite"):
+        return {}
+    return {
+        "pool_pre_ping": True,
+        "pool_size": 10,
+        "max_overflow": 10,
+    }
+
+
 async def startEngine(connectionstring=None, makeDrop=False, makeUp=True) -> AsyncSession:
-    """Provede nezbytne ukony a vrati asynchronni SessionMaker"""
+    """Provede nezbytne ukony a vrati asynchronni SessionMaker
+
+    The core domain and the foreign domain have separate metadata, so both are
+    created and dropped. In a real deployment the foreign domain owns its own
+    database and this part would not run here; it is kept so the demo can be
+    started with a single call.
+    """
     if connectionstring is None:
         connectionstring = ComposeConnectionString()
     global dbInitIsDone
 
     asyncEngine = create_async_engine(
         connectionstring,
-        pool_pre_ping=True,
-        pool_size=10,
-        max_overflow=10,
+        **_engineOptions(connectionstring),
     )
 
     async with asyncEngine.begin() as conn:
         if makeDrop:
+            await conn.run_sync(ForeignBaseDBModel.metadata.drop_all)
+            print("ForeignBaseDBModel.metadata.drop_all finished", file=sys.stderr)
             await conn.run_sync(BaseDBModel.metadata.drop_all)
-            print("BaseDBModel.metadata.drop_all finished")
+            print("BaseDBModel.metadata.drop_all finished", file=sys.stderr)
         if makeUp:
-            try:
-                await conn.run_sync(BaseDBModel.metadata.create_all)
-                print("BaseDBModel.metadata.create_all finished")
-            except sqlalchemy.exc.NoReferencedTableError as e:
-                print(e)
-                print("Unable automaticaly create tables")
-                return None
+            await conn.run_sync(BaseDBModel.metadata.create_all)
+            print("BaseDBModel.metadata.create_all finished", file=sys.stderr)
+            await conn.run_sync(ForeignBaseDBModel.metadata.create_all)
+            print("ForeignBaseDBModel.metadata.create_all finished", file=sys.stderr)
     dbInitIsDone = True
 
     async_sessionMaker = sessionmaker(
@@ -91,14 +102,9 @@ def ComposeConnectionString():
 
 
 __all__ = [
-    'BaseDBModel', 'BaseModel', 'IDType', 'UUIDColumn', 'UUIDFKey',
-    'UserModel', 'UserTypeModel',
-    'GroupModel', 'GroupTypeModel', 'GroupCategoryModel',
-    'MembershipModel',
-    'RoleModel', 'RoleTypeModel', 'RoleCategoryModel',
-    'RoleTypeListModel', 'RoleTypeListNameModel',
-    'StateModel', 'StateMachineModel', 'StateMachineTypeModel',
-    'StateMachineCategoryModel', 'StateTransitionModel',
-    'createGroupPaths',
+    'BareBase', 'BaseDBModel', 'BaseModel', 'ForeignBaseDBModel', 'IDType', 'UUIDColumn', 'UUIDFKey',
+    'ItemModel', 'ItemTypeModel', 'LinkModel',
+    'OperationModel', 'RoleModel', 'RoleTypeModel', 'RoleTypeOperationModel',
+    'GroupModel', 'UserModel',
     'startEngine', 'startSyncEngine', 'ComposeConnectionString',
 ]

@@ -1,7 +1,7 @@
 {
-  "name": "gql_ug dev",
+  "name": "gql_core dev",
   "dockerComposeFile": "docker-compose.dev.yml",
-  "service": "gql_ug",
+  "service": "gql_core",
   "workspaceFolder": "/app",
   "shutdownAction": "stopCompose",
 
@@ -11,9 +11,6 @@
         "ms-python.python",
         "ms-python.vscode-pylance",
         "ms-python.debugpy",
-        "rust-lang.rust-analyzer",
-        "vadimcn.vscode-lldb",
-        "tamasfe.even-better-toml",
         "ms-azuretools.vscode-docker",
         "redhat.vscode-yaml"
       ],
@@ -22,32 +19,21 @@
         "python.testing.pytestEnabled": true,
         "python.testing.pytestArgs": ["tests"],
         "python.analysis.extraPaths": ["/app"],
-        "editor.formatOnSave": false,
+        "editor.formatOnSave": false
 
-        "rust-analyzer.cargo.targetDir": true,
-        "rust-analyzer.check.command": "clippy",
-        "rust-analyzer.cargo.features": "all",
-        "[rust]": {
-          "editor.defaultFormatter": "rust-lang.rust-analyzer",
-          "editor.formatOnSave": true
-        }
       }
     }
   },
 
-  "forwardPorts": [8000, 5678, 8001],
+  "forwardPorts": [8000, 5678],
   "portsAttributes": {
     "8000": {
-      "label": "gql_ug (python)",
+      "label": "gql_core (python)",
       "onAutoForward": "notify"
     },
     "5678": {
       "label": "debugpy",
       "onAutoForward": "silent"
-    },
-    "8001": {
-      "label": "rust subgraph",
-      "onAutoForward": "notify"
     }
   },
 

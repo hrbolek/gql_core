@@ -1,0 +1,5 @@
+[user]
+	email = profesor@hrbolek.cz
+	name = Hrbolek
+[credential]
+	helper = "!f() { /app/.vscode-server/bin/c1c08d4bc39acf595a956a93846b9cd257d466af/node /tmp/vscode-remote-containers-6d53f021-0fc1-4c89-8319-b94bed8d6e44.js git-credential-helper $*; }; f"

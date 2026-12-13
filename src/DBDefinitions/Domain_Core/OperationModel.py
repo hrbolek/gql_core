@@ -1,24 +1,42 @@
-import uuid
-import sqlalchemy
-from sqlalchemy import (
-    Column,
-    String,
-    ForeignKey,
-    DateTime,
-    Boolean,
-)
-from sqlalchemy.orm import relationship
-from sqlalchemy import ForeignKey, DateTime, Index, CheckConstraint, func
-from ..BaseModel import BaseModel
-import datetime
-from sqlalchemy.orm import relationship, Mapped, mapped_column
-from sqlalchemy.ext.hybrid import hybrid_property
+from sqlalchemy import String
+from sqlalchemy.orm import Mapped, mapped_column, relationship
 
-class OperationModel(BaseModel):
-    """Links User to Group when a User is a member of a Group.
-    Allows maintaining historical records of membership."""
+from ..BaseModel import BareBase
+
+
+class OperationModel(BareBase):
+    """Scope granted by a role type, for example ``User.Read``.
+
+    The operation name **is** the primary key. There is no surrogate ``id`` and
+    no audit columns: an operation is a codebook entry, not a document.
+
+    Because the model has no ``id``, ``uoishelpers`` ``IDLoader`` cannot serve
+    it (``batch_load_fn`` filters on ``dbModel.id``). Operations are therefore
+    read with a plain ``select`` through ``OperationService``, never through
+    ``LoaderMap``.
+    """
 
     __tablename__ = "operations"
 
-    name: Mapped[str]
-    
+    name: Mapped[str] = mapped_column(
+        String,
+        primary_key=True,
+        comment="Unique name of the operation, for example User.Read",
+    )
+    description: Mapped[str] = mapped_column(
+        String,
+        nullable=True,
+        default=None,
+        comment="Description of the operation",
+    )
+
+    # Relationships are deliberately declared without a Mapped annotation.
+    # MappedAsDataclass would turn them into dataclass fields, and
+    # uoishelpers.dataloaders.detach_entity() then touches them outside the
+    # async context, which raises MissingGreenlet.
+    role_types = relationship(
+        "RoleTypeModel",
+        secondary="role_type_operations",
+        back_populates="operations",
+        viewonly=True,
+    )

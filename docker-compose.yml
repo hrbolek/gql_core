@@ -1,0 +1,76 @@
+# auth_core - pilot deployment.
+#
+# Two services: the authorization service and its PostgreSQL database. The
+# database port is not published: only the service reaches it, over the compose
+# network. The service port is published on the host so an integrating
+# application can call it.
+#
+# Start:
+#
+#   cp .env.example .env      # then edit the secrets
+#   docker compose up -d --build
+#   docker compose ps
+#   curl http://localhost:8000/health
+#
+# Stop (keeps the data):
+#
+#   docker compose down
+#
+# Stop and delete the data (destructive, never part of a normal deployment):
+#
+#   docker compose down -v
+#
+# The database volume is named, so `docker compose down` keeps the data and a
+# restart of the stack finds it again.
+
+name: auth_core
+
+services:
+  db:
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-auth_core}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD must be set}
+      POSTGRES_DB: ${POSTGRES_DB:-auth_core}
+    volumes:
+      - auth_core_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-auth_core} -d ${POSTGRES_DB:-auth_core}"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
+    restart: unless-stopped
+    # No published port on purpose: the database is reachable only from the
+    # compose network. Use `docker compose exec db psql ...` when you need a
+    # shell.
+
+  auth_core:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    environment:
+      POSTGRES_HOST: db:5432
+      POSTGRES_USER: ${POSTGRES_USER:-auth_core}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD must be set}
+      POSTGRES_DB: ${POSTGRES_DB:-auth_core}
+      # The schema is created when missing. It is never dropped and demo data is
+      # never inserted: both would be destructive in a deployment.
+      DB_MAKE_UP: "True"
+      DB_MAKE_DROP: "False"
+      DB_SEED: "False"
+      # Refuse to serve when the materialized paths disagree with parent_id.
+      DB_CHECK_PATHS: "True"
+      # Write endpoints are mounted only when this is set. Leave it unset and
+      # the admin API does not exist at all.
+      ADMIN_API_KEY: ${ADMIN_API_KEY:?ADMIN_API_KEY must be set}
+      API_REQUEST_TIMEOUT: ${API_REQUEST_TIMEOUT:-30}
+    ports:
+      - "${AUTH_CORE_PORT:-8000}:8000"
+    depends_on:
+      db:
+        condition: service_healthy
+    restart: unless-stopped
+
+volumes:
+  auth_core_data:

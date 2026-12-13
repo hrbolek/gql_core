@@ -8,26 +8,20 @@ from typing import Any, Hashable
 import src.DBDefinitions
 from src.DBDefinitions import (
     BaseDBModel,
-    GroupCategoryModel,
+    ForeignBaseDBModel,
     GroupModel,
-    GroupTypeModel,
-    MembershipModel,
-    RoleCategoryModel,
+    ItemModel,
+    ItemTypeModel,
+    LinkModel,
+    OperationModel,
     RoleModel,
-    RoleTypeListModel,
-    RoleTypeListNameModel,
     RoleTypeModel,
-    StateMachineCategoryModel,
-    StateMachineModel,
-    StateMachineTypeModel,
-    StateModel,
-    StateTransitionModel,
+    RoleTypeOperationModel,
     UserModel,
-    UserTypeModel,
 )
 
 from uoishelpers.dataloaders.LoaderMapBase import LoaderMapBase
-from uoishelpers.dataloaders.IDLoader import GlobalTTLCache, IDLoader
+from uoishelpers.dataloaders.IDLoader import IDLoader
 
 
 class TTLFutureCache(ABCMutableMapping):
@@ -75,51 +69,37 @@ shared_cache = None  # TTLFutureCache(10, maxsize=100_000)
 
 
 class LoaderMap(LoaderMapBase[BaseDBModel]):
-    """LoaderMap is a map of IDLoaders for all models in the BaseDBModel registry."""
+    """LoaderMap is a map of IDLoaders for all models in the BaseDBModel registry.
+
+    ``LoaderMapBase`` builds its loaders from ``BaseModel.registry``, so it only
+    sees the core domain. Models of a foreign domain live in their own metadata
+    (``ForeignBaseDBModel``) and are therefore registered explicitly below.
+
+    ``OperationModel`` and ``RoleTypeOperationModel`` are **not** here: they
+    inherit ``BareBase`` and have no ``id``, while ``IDLoader`` filters on
+    ``dbModel.id``. They are read with a plain ``select`` through their service.
+    """
 
     BaseModel = BaseDBModel
 
-    UserModel: IDLoader[src.DBDefinitions.UserModel] = None
-    UserTypeModel: IDLoader[src.DBDefinitions.UserTypeModel] = None
-    GroupModel: IDLoader[src.DBDefinitions.GroupModel] = None
-    GroupTypeModel: IDLoader[src.DBDefinitions.GroupTypeModel] = None
-    GroupCategoryModel: IDLoader[src.DBDefinitions.GroupCategoryModel] = None
-    MembershipModel: IDLoader[src.DBDefinitions.MembershipModel] = None
+    ItemModel: IDLoader[src.DBDefinitions.ItemModel] = None
+    ItemTypeModel: IDLoader[src.DBDefinitions.ItemTypeModel] = None
+    LinkModel: IDLoader[src.DBDefinitions.LinkModel] = None
     RoleModel: IDLoader[src.DBDefinitions.RoleModel] = None
     RoleTypeModel: IDLoader[src.DBDefinitions.RoleTypeModel] = None
-    RoleCategoryModel: IDLoader[src.DBDefinitions.RoleCategoryModel] = None
-    RoleTypeListModel: IDLoader[src.DBDefinitions.RoleTypeListModel] = None
-    RoleTypeListNameModel: IDLoader[src.DBDefinitions.RoleTypeListNameModel] = None
-    StateModel: IDLoader[src.DBDefinitions.StateModel] = None
-    StateMachineModel: IDLoader[src.DBDefinitions.StateMachineModel] = None
-    StateMachineTypeModel: IDLoader[src.DBDefinitions.StateMachineTypeModel] = None
-    StateMachineCategoryModel: IDLoader[src.DBDefinitions.StateMachineCategoryModel] = None
-    StateTransitionModel: IDLoader[src.DBDefinitions.StateTransitionModel] = None
+    GroupModel: IDLoader[src.DBDefinitions.GroupModel] = None
+    UserModel: IDLoader[src.DBDefinitions.UserModel] = None
 
     def __init__(self, session):
         super().__init__(session)
-        # uoishelpers uses a process-wide asyncio.Lock which breaks when the
-        # same process runs several event loops (pytest, TestClient, ...).
-        # Rebind every loader to a lock owned by this LoaderMap instance.
-        lock = asyncio.Lock()
-        for loader in self._all.values():
-            loader.asyncio_lock = lock
-        self.UserModel = self.get(UserModel)
-        self.UserTypeModel = self.get(UserTypeModel)
-        self.GroupModel = self.get(GroupModel)
-        self.GroupTypeModel = self.get(GroupTypeModel)
-        self.GroupCategoryModel = self.get(GroupCategoryModel)
-        self.MembershipModel = self.get(MembershipModel)
+        self.ItemModel = self.get(ItemModel)
+        self.ItemTypeModel = self.get(ItemTypeModel)
+        self.LinkModel = self.get(LinkModel)
         self.RoleModel = self.get(RoleModel)
         self.RoleTypeModel = self.get(RoleTypeModel)
-        self.RoleCategoryModel = self.get(RoleCategoryModel)
-        self.RoleTypeListModel = self.get(RoleTypeListModel)
-        self.RoleTypeListNameModel = self.get(RoleTypeListNameModel)
-        self.StateModel = self.get(StateModel)
-        self.StateMachineModel = self.get(StateMachineModel)
-        self.StateMachineTypeModel = self.get(StateMachineTypeModel)
-        self.StateMachineCategoryModel = self.get(StateMachineCategoryModel)
-        self.StateTransitionModel = self.get(StateTransitionModel)
+        # Foreign domain models are not in BaseDBModel.registry.
+        self.GroupModel = self.get(GroupModel)
+        self.UserModel = self.get(UserModel)
 
     def get_by_name(self, name: str):
         return getattr(self, name)

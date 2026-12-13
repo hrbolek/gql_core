@@ -25,4 +25,15 @@ yarn-error.log*
 config.json
 data.json
 
+# Deployment secrets. `.env.example` is the template and is committed; `.env`
+# holds the real values and must never be.
+.env
+
 **/__pycache__
+
+/.venv
+/.cache
+/.copilot
+/.vscode-server
+/.config
+**/*.zip

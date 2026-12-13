@@ -1,31 +1,49 @@
-import sqlalchemy
-import typing
 import uuid
-from sqlalchemy import (
-    Uuid,
-    Column,
-    String,
-    ForeignKey,
-    DateTime,
-    Boolean,
-)
-from sqlalchemy.orm import relationship
-from sqlalchemy.ext.hybrid import hybrid_property
 
-from ..BaseModel import BaseModel
+from sqlalchemy import ForeignKey, String
+from sqlalchemy.orm import Mapped, mapped_column, relationship
+
+from .ItemModel import ItemModel
 
 
-# from .utils import createTypeAndCategory
-# GroupTypeModel, GroupCategoryModel = createTypeAndCategory(tableNamePrefix="group")
-# print("GroupTypeModel", GroupTypeModel.__name__)
+class ItemTypeModel(ItemModel):
+    """Named type of an item.
 
-import datetime
-from sqlalchemy.orm import relationship, Mapped, mapped_column
+    Joined-table subclass of ``ItemModel``: the row lives in ``items`` and the
+    type specific part in ``item_types``, sharing the primary key. Because a
+    type is an item, it inherits ``roles``, ``parent`` and ``children``, so
+    permissions can be derived from a type exactly like from an item.
 
-class ItemTypeModel(BaseModel):
+    The type tree is the item tree restricted to types, so ``parent_id`` points
+    at ``items.id`` and a type never has ``type_id`` set.
+    """
+
     __tablename__ = "item_types"
 
-    path: Mapped[str] = mapped_column(String, nullable=False)
-    parent_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("items.id"), nullable=True)
+    id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("items.id"),
+        primary_key=True,
+        default_factory=uuid.uuid4,
+        comment="Shares the primary key with items",
+    )
+    name: Mapped[str] = mapped_column(
+        String,
+        nullable=False,
+        comment="Name of the item type",
+    )
 
-    name: Mapped[str] = mapped_column(String, nullable=False)
+
+    # ``subtypes`` is the type-only view of the inherited ``children``
+    # relationship, so callers can stay explicit about the type tree.
+    subtypes = relationship(
+        "ItemTypeModel",
+        primaryjoin="foreign(ItemTypeModel.parent_id) == ItemTypeModel.id",
+        viewonly=True,
+        uselist=True,
+    )
+    items = relationship(
+        "ItemModel",
+        primaryjoin="ItemModel.type_id == foreign(ItemTypeModel.id)",
+        viewonly=True,
+        uselist=True,
+    )
