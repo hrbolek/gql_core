@@ -1,5 +1,62 @@
 # Changelog
 
+## 2026-12-13 – auth_core v12, oprava CI
+
+Cílem nebyla nová autorizační funkcionalita. Autorizační sémantika se nemění.
+
+### `docker compose down -v` selhalo v CI
+
+`conformance` job měl `POSTGRES_PASSWORD` a `ADMIN_API_KEY` na úrovni stepu
+`start the stack`, ale úklidový step `stop the stack` je neměl. Compose
+interpoluje celý soubor před každým příkazem, takže `docker compose down -v`
+skončil na:
+
+```text
+error while interpolating x-postgres.environment.POSTGRES_PASSWORD:
+required variable POSTGRES_PASSWORD is missing a value
+```
+
+Opraveno přesunem obou proměnných na úroveň jobu. Tím je vidí každý step, který
+se souboru dotkne — včetně úklidu, který běží i po selhání.
+
+### Zastaralé akce
+
+`actions/checkout@v4` a `actions/setup-dotnet@v4` běžely na Node.js 20, který je
+deprecated. Povýšeno na aktuální verze:
+
+```text
+actions/checkout@v4           -> actions/checkout@v7
+actions/setup-python@v5       -> actions/setup-python@v7
+actions/setup-dotnet@v4       -> actions/setup-dotnet@v6
+docker/setup-buildx-action@v3 -> docker/setup-buildx-action@v4
+docker/login-action@v3        -> docker/login-action@v4
+docker/metadata-action@v5     -> docker/metadata-action@v6
+docker/build-push-action@v6   -> docker/build-push-action@v7
+```
+
+### Ověření
+
+Chyba reprodukována v prázdném adresáři bez `.env`:
+
+```text
+error while interpolating services.auth-python.environment.POSTGRES_PASSWORD:
+required variable POSTGRES_PASSWORD is missing a value
+exit=1
+```
+
+Po opravě se stejnými proměnnými na úrovni jobu:
+
+```text
+docker compose down -v   -> exit=0
+```
+
+Simulace celého conformance jobu: stack z publikovaných image nastartován,
+`/health` na všech třech vrací 200, úklid projde.
+
+Python sada v CI podmínkách (bez `.env`, bez běžícího stacku): 281 passed,
+45 skipped.
+
+---
 ## 2026-12-13 – auth_core v11, samostatně dostatečný testovací compose
 
 Cílem nebyla nová autorizační funkcionalita. Autorizační sémantika se nemění.
