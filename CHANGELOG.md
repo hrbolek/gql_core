@@ -1,5 +1,445 @@
 # Changelog
 
+## 2026-12-13 – auth_core v11, samostatně dostatečný testovací compose
+
+Cílem nebyla nová autorizační funkcionalita. Autorizační sémantika se nemění.
+
+### `docker-compose.example.yml`
+
+Nový soubor, který je sám o sobě dostatečný pro testovací nasazení s Locustem:
+
+* **žádné bind mounty** – schéma je zapečené v image
+  `ghcr.io/hrbolek/auth_core-schema`, locustfile v image
+  `ghcr.io/hrbolek/auth_core-locust`,
+* **žádné povinné env vars** – každá má testovací výchozí hodnotu
+  (`POSTGRES_PASSWORD=auth_core_test`, `ADMIN_API_KEY=test-admin-key`),
+* **žádný checkout na hostu** – stačí jeden soubor.
+
+```bash
+mkdir auth_core_test && cd auth_core_test
+curl -O https://raw.githubusercontent.com/hrbolek/gql_core/main/docker-compose.example.yml
+mv docker-compose.example.yml docker-compose.yml
+docker compose up -d
+docker compose --profile loadtest up -d locust
+```
+
+Výchozí hodnoty jsou testovací, ne tajné, a jsou záměrně viditelné: testovací
+nasazení, které by si tiše vygenerovalo náhodné heslo, by se nedalo zkontrolovat.
+Produkční nasazení je nastavuje přes prostředí – to je `docker-compose.yml`.
+
+Projekt se jmenuje `auth_core_test`, takže oba soubory mohou běžet na stejném
+hostu vedle sebe bez kolize portů i volume.
+
+### Schema image
+
+`contract/Dockerfile` zapeče `schema.sql` do image. Služby `migrate` už
+nemountují `./contract` z hostu, takže stack nepotřebuje checkout. Přidáno do
+matice publikačního workflow jako `auth_core-schema`.
+
+### Opravená chyba: race při migraci
+
+`pg_isready` hlásí healthy okamžik předtím, než databáze přijímá spojení, takže
+první `psql` občas selhal s `the database system is starting up` a `migrate`
+skončil s exit 2. `migrate` nyní zkouší znovu ve smyčce. Týká se obou compose
+souborů.
+
+### Ověření
+
+Celý stack spuštěn z prázdného adresáře, pouze s `docker-compose.example.yml`,
+bez `.env` a bez mountů:
+
+```text
+conformance OK against http://localhost:8001   (python)
+conformance OK against http://localhost:8002   (dotnet)
+conformance OK against http://localhost:8003   (rust)
+```
+
+Locust z téhož souboru: dataset postaven, ekvivalence ověřena, web UI na :8089.
+
+### Nekompatibility
+
+* `docker-compose.yml` používá schema image místo `postgres:17-alpine` s mountem.
+  `docker compose up --build` ji postaví lokálně, `pull` stáhne publikovanou.
+
+---
+## 2026-12-13 – auth_core v10, stabilizace benchmarku
+
+Cílem nebyla nová autorizační funkcionalita. Autorizační sémantika se nemění.
+Architektura zůstala: jeden compose, jeden Locust, jeden locustfile, společná
+abstraktní třída `AuthCoreUser` a tři implementační třídy.
+
+### Deterministická data
+
+Dataset se generuje ze seedu (`AUTH_CORE_SEED`), ne z `random` bez něj. Každá
+implementace dostane strukturálně ekvivalentní svět: stejný tvar stromu, stejné
+členství v kontejnerech, stejné role, stejné subjekty. Identifikátory jsou
+odvozené ze seedu, takže stejný klíč znamená stejnou entitu na všech
+implementacích a equivalence check může porovnávat odpovědi podle klíče.
+
+### Role na kontejnerech
+
+Role jsou nově i na kontejnerech, ne jen na kořeni. Bez nich by scope
+`containers` byl měřen, ale nikdy by neprošel přes `Link`, takže by se defekt v
+traverzaci neprojevil.
+
+### Equivalence gate
+
+Před měřeným během se porovná pevná sada autorizačních odpovědí mezi
+implementacemi. Při neshodě se benchmark nespustí. Benchmark porovnává rychlost;
+když tři služby odpovídají různě, srovnání nemá smysl, protože jedna z nich dělá
+méně práce.
+
+### Parametrizace
+
+`AUTH_CORE_ITEMS`, `AUTH_CORE_SUBJECTS`, `AUTH_CORE_CONTAINERS`,
+`AUTH_CORE_BATCH_SIZE`, `AUTH_CORE_PAIR_COUNT`, `AUTH_CORE_TIMEOUT`,
+`AUTH_CORE_SEED`, `AUTH_CORE_STAGES`, `AUTH_CORE_MODE`.
+
+### Názvy požadavků
+
+Každý měřený požadavek nese implementaci, operaci, scope a velikost dávky:
+
+```text
+Python authorize LoadTest.Read ancestors [1 item]
+CSharp authorize LoadTest.Update containers [50 items]
+Rust lookup_items LoadTest.Approve direct
+```
+
+### LoadTestShape
+
+Počet uživatelů ve schodišti je **na jednu implementaci**. Shape ho násobí
+počtem běžících implementací, takže stejné schodiště znamená stejnou zátěž na
+službu v `parallel` (tři implementace, trojnásobek uživatelů) i v `sequential`
+(jedna implementace, jednoduchý počet). Bez toho by paralelní běh dal každé
+službě třetinu zamýšlené zátěže a oba režimy by nebyly srovnatelné.
+
+Spawn rate dosáhne cíle v první třetině stupně, takže zbývající dvě třetiny měří
+zamýšlenou zátěž, ne rampu.
+
+### Warm-up
+
+Dataset se staví na `init`, ne na `test_start`. `test_start` se spouští až po
+startu shape, takže patnáctisekundová stavba dat by spotřebovala celý warm-up
+stupeň a žádný uživatel by nezačal. Prvních 30 s se navíc vylučuje ze souhrnu:
+`summarize.py` čte per-sekundovou historii, ne agregát.
+
+### Dva režimy
+
+`parallel` – všechny tři najednou, jeden běh, jedna tabulka.
+`sequential` – jedna po druhé se stejnými parametry, jeden běh a jedno CSV na
+implementaci. Oba režimy používají stejný kontejner a stejný compose.
+
+### CSV
+
+`loadtest/results/<timestamp>/`:
+
+```text
+parallel_stats.csv              jeden řádek na název požadavku
+parallel_stats_history.csv      per-sekundové vzorky
+sequential_<impl>_stats.csv     jeden soubor na implementaci
+summary.txt                     srovnávací tabulka
+```
+
+### Idempotence
+
+`purge()` maže před každým během vše, co benchmark vytvořil, podle markeru v
+názvech typů. Pořadí je pevné: role a linky, pak itemy (potomci před rodiči),
+pak typy, pak typy rolí. Opakovaný běh tedy nehromadí data.
+
+### Timeout
+
+`AUTH_CORE_TIMEOUT` (výchozí 10 s) je timeout jednoho měřeného HTTP požadavku.
+
+### Opravené chyby
+
+* **`DeleteSafely` neumazal typ.** `item_types` je joined-table podtřída s cizím
+  klíčem do `items`, takže smazání itemu selhalo na `ForeignKeyViolationError`.
+  Typ nešel smazat vůbec a opakovaný benchmark hromadil typy. Opraveno ve všech
+  třech implementacích: `DeleteSafely` maže nejdřív řádek v `item_types`, pak v
+  `items`.
+* **`build()` nevyčistil stav.** Druhý build bral rodiče z předchozího běhu,
+  jehož řádek purge právě smazal, a skončil na `reference_not_found`.
+* **Purge byl O(n²).** Rekurzivní průchod vydal jeden request na item a jeden na
+  potomka; na pár stech itemů to vypadalo jako zamrznutí. Nyní ploché průchody.
+* **`test_start` spotřeboval warm-up.** Stavba dat běžela po startu shape.
+* **CSV se připojovalo.** Locust připisuje do existujícího CSV, takže se dva
+  běhy slily do jedné tabulky. Soubory se nyní mažou před během.
+* **`-e NAME=` s prázdnou hodnotou** přepsal hodnotu z compose souboru a běh
+  tiše použil výchozí dataset. Předávají se jen nastavené proměnné.
+
+### Ověření
+
+```text
+parallel:   13 751 requestů, 0 chyb, ekvivalence ověřena
+sequential: python 1 985 / dotnet 7 237 / rust 7 464 requestů, 0 chyb
+```
+
+Naměřeno na jednom hostiteli, 200 itemů, 20 subjektů, 5 kontejnerů, schodiště
+10/25/50 uživatelů po 30 s:
+
+| implementace | requestů | chyb | avg ms | p95 ms |
+| --- | --- | --- | --- | --- |
+| python | 1985 | 0 | 1013 | 3000 |
+| dotnet | 7237 | 0 | 56 | 160 |
+| rust | 7464 | 0 | 46 | 190 |
+
+### Nekompatibility
+
+* `./stack.sh loadtest` už nepřijímá počet uživatelů a dobu; řídí to schodiště.
+* `./stack.sh benchmark [parallel|sequential]` je nový vstupní bod.
+* Názvy požadavků v Locust tabulce mají nový formát.
+
+---
+## 2026-12-13 – auth_core v09, publikované image a jeden stack
+
+Cílem nebyla nová autorizační funkcionalita. Autorizační sémantika se nemění.
+
+### Jeden compose projekt
+
+Root `docker-compose.yml` je nyní jeden projekt se všemi třemi implementacemi
+místo tří samostatných projektů skládaných skriptem:
+
+```text
+db-python     migrate-python     auth-python    :8001
+db-dotnet     migrate-dotnet     auth-dotnet    :8002
+db-rust       migrate-rust       auth-rust      :8003
+                                 locust         :8089
+```
+
+Izolace databází zůstala: každá implementace má vlastní databázovou službu a
+vlastní síť (`python`, `dotnet`, `rust`). `auth-python` na síti `python`
+nedosáhne na `db-dotnet`. Locust je jediná služba, která je na všech třech sítích.
+
+Jeden projekt znamená jedno `up`, jedno `down`, jedno `ps` a zátěžový test, který
+zasáhne všechny tři najednou bez změny souboru.
+
+### Publikované image
+
+Služby běží z GitHub Container Registry:
+
+```text
+ghcr.io/hrbolek/auth_core-python
+ghcr.io/hrbolek/auth_core-dotnet
+ghcr.io/hrbolek/auth_core-rust
+ghcr.io/hrbolek/auth_core-locust
+```
+
+`AUTH_CORE_TAG` vybírá verzi (výchozí `latest`). Každá služba má i `build:`
+sekci, takže lokální změnu lze otestovat bez editace compose souboru
+(`docker compose up -d --build auth-python`). `./stack.sh pull` používá
+`--no-build`, aby se místo publikovaného image nikdy tiše nepoužil starý
+lokální build.
+
+### GitHub workflow
+
+`.github/workflows/publish-images.yml`:
+
+1. **verify** – každá implementace se nejdřív ověří (pytest u Pythonu, `dotnet
+   build`, `cargo build`). Image se publikuje jen když kontrakt stále platí.
+2. **publish** – maticový job, jeden image na jazyk, paralelně. Tagy: `latest`
+   na výchozí větvi, krátký SHA na každém buildu, sémantická verze na `v*` tagu.
+   Autentizace přes `GITHUB_TOKEN`, žádný secret k nastavení. Pull request image
+   postaví, ale nepushuje.
+3. **conformance** – spustí publikované image a ověří na nich kontrakt. Zelený
+   build sám dokazuje jen to, že se každá implementace zkompiluje; tenhle krok
+   dokazuje, že se stále shodují.
+
+### Locust
+
+`loadtest/locustfile.py` má tři uživatelské třídy místo přepínání cíle přes
+proměnnou:
+
+```python
+class PythonUser(AuthCoreUser):  host = "http://auth-python:8000"
+class DotnetUser(AuthCoreUser):  host = "http://auth-dotnet:8000"
+class RustUser(AuthCoreUser):    host = "http://auth-rust:8000"
+```
+
+Jeden běh tak zasáhne všechny tři implementace a Locust tabulka je srovnává
+vedle sebe. Názvy požadavků nesou implementaci (`Python /authorize [1 item]`,
+`CSharp /authorize [1 item]`, `Rust /authorize [1 item]`), což je to, co drží tři
+řádky oddělené v jedné tabulce.
+
+Svět se staví jednou v `on_start` pro každou implementaci, takže měřené požadavky
+jsou čtení a náklady na stavbu světa nezkreslují první sekundy běhu.
+
+### LoadTestShape
+
+Běh řídí `AuthCoreShape`, potomek `LoadTestShape`, nikoli přepínače
+`-u`/`-r`/`-t`. Tvar je to, co dělá tři implementace srovnatelné: každá vidí
+přesně stejný počet uživatelů v přesně stejné sekundě, takže rozdíl v tabulce je
+rozdíl mezi službami, ne mezi dvěma plány nabíhání.
+
+Výchozí schodiště:
+
+```text
+ 10 uživatelů  30 s   zahřátí: JIT, connection pool, první plány dotazů
+ 25 uživatelů  30 s
+ 50 uživatelů  30 s
+ 50 uživatelů  30 s   podržení, aby konec předchozího stupně nebyl celý vzorek
+  0 uživatelů   5 s   sestup, aby běh skončil čistě
+```
+
+Schodiště ukáže, kde se implementace začne lámat, což jeden plochý běh neumí.
+Přepsat ho lze bez editace souboru:
+
+```bash
+AUTH_CORE_STAGES=10:30,25:30,50:60,0:5 ./stack.sh loadtest
+```
+
+`AUTH_CORE_SHAPE=off` tvar odstraní a vrátí řízení přepínačům Locustu, což je
+to, co chcete při ovládání z webového UI.
+
+```bash
+./stack.sh loadtest             # schodiště, headless, všechny tři
+./stack.sh loadtest-ui          # web UI na :8089
+```
+
+### Ověření
+
+```text
+conformance OK against http://localhost:8001   (python)
+conformance OK against http://localhost:8002   (dotnet)
+conformance OK against http://localhost:8003   (rust)
+```
+
+Locust, 9 uživatelů, 40 s, všechny tři implementace v jednom běhu: 398
+požadavků, 0 chyb, agregovaná medián 11 ms.
+
+### Nekompatibility
+
+* Root `docker-compose.yml` už není dokumentační soubor skládaný `stack.sh`;
+  je to spustitelný projekt.
+* `./stack.sh compare` nahrazeno `./stack.sh loadtest` (jeden běh, všechny tři).
+* `loadtest/compare.sh` odstraněn; srovnání je nyní v jedné Locust tabulce.
+* Služby se jmenují `auth-python`, `auth-dotnet`, `auth-rust` (dřív `auth_core`
+  v každém projektu).
+* Běh zátěže řídí `AuthCoreShape` (`LoadTestShape`), ne `-u`/`-r`/`-t`.
+  `AUTH_CORE_SHAPE=off` vrátí původní chování.
+
+---
+## 2026-12-13 – auth_core v08, tři implementace nad jedním kontraktem
+
+Cílem nebyla nová autorizační funkcionalita. Autorizační sémantika se nemění.
+Cílem bylo umožnit, aby stejnou službu implementovalo více jazyků, a prokázat, že
+se nerozejdou.
+
+### Kontrakt
+
+Nový adresář `contract/` je jediný zdroj pravdy pro všechny implementace:
+
+* `schema.sql` – schéma databáze. Aplikuje ho služba `migrate` každého stacku,
+  takže sloupec, omezení ani index se nemohou rozejít.
+* `openapi.json` – HTTP API, 39 cest a 40 schémat. Vygenerováno z Python
+  implementace; C# a Rust obsluhují přesně tuto podobu.
+* `conformance.json` – 1146 očekávaných odpovědí v 16 scénářích. Generuje je
+  `tests/generate_conformance.py` spuštěním nezávislého referenčního algoritmu
+  (`tests/reference/authz_reference.py`), který nesdílí kód s žádnou
+  implementací.
+* `CONFORMANCE.md` – jak soubor čte testovací runner.
+
+### Reorganizace
+
+```text
+implementations/python/   FastAPI + SQLAlchemy   port 8001
+implementations/dotnet/   ASP.NET Core + Npgsql  port 8002
+implementations/rust/     Axum + sqlx            port 8003
+loadtest/                 Locust, jeden image pro všechny
+contract/                 schéma, OpenAPI, conformance
+stack.sh                  správa všech tří stacků
+```
+
+Každá implementace je samostatný compose projekt s vlastní databází a vlastní
+sítí. `docker compose down -v` nad jednou implementací se nemůže dotknout druhé.
+
+### C# implementace
+
+Vrstvy odpovídají Pythonu, aby se daly číst vedle sebe:
+
+```text
+Domain/Model.cs              typy, scopes, chyby          (bez I/O)
+Data/Database.cs             pool spojení                 (bez pravidel)
+Services/ItemService.cs      strom, cesty, topologie      (bez HTTP)
+Services/ItemTypeService.cs  typy a linky
+Services/RbacService.cs      oprávnění
+Controllers/                 transport                    (bez pravidel)
+Filters/AdminKeyFilter.cs    ochrana /admin
+```
+
+Endpointy jsou třídy, ne anonymní lambdy: pravidlo se nemůže schovat ve funkci
+bez jména a service vrstva zůstává jediné místo, které zná doménu.
+
+Tři chyby, které se projevily až při conformance:
+
+* **Názvy polí.** Kontrakt je snake_case a tři názvy jsou nepravidelné
+  (`roletype_id`, `startdate`, `lastchange`). Odvozený převod z `RoleTypeId`
+  posílá `role_type_id`, takže se `roletype_id` tiše ztratil a role vznikla
+  s nulovým typem. Řešeno explicitním `[JsonPropertyName]`.
+* **`operation` jako query parametr.** ASP.NET ho odmítal jako rezervovanou
+  hodnotu trasy; přejmenováno na `operationName` s `[FromQuery(Name = "operation")]`.
+* **`ServiceFilter` s endpoint filtrem.** `AdminKeyFilter` musel být
+  `IAuthorizationFilter`, ne `IEndpointFilter`.
+
+### Rust implementace
+
+Stejné vrstvy: `domain.rs`, `data.rs`, `services/{item,item_type,rbac}.rs`,
+`api/`. Handlery jsou pojmenované funkce, ne closures.
+
+Dvě chyby, které se projevily až při conformance:
+
+* **`ANY($1)` bez typu.** sqlx posílá pole jako text, PostgreSQL pak odmítne
+  `uuid = text`. Řešeno explicitními casty (`$1::uuid[]`, `$1::text[]`).
+* **Mezera v číslování parametrů.** Když filtr subjektu chyběl a filtr operací
+  byl přítomen, SQL odkazovalo `$4`, ale `$3` nebylo nikdy navázáno. PostgreSQL
+  to odmítne jako bind mismatch. Pozice se nyní přidělují průběžně.
+
+### Locust
+
+Jeden image, jeden locustfile, tři cíle. `AUTH_CORE_TARGET` vybírá implementaci,
+takže stejné požadavky a stejný think time platí pro všechny tři a čísla jsou
+srovnatelná.
+
+Měřené tvary: jednoduché `authorize`, dávka 50 itemů, 5 dvojic subject+operation,
+`lookup_items`, `lookup_subjects`, `explain`, `items_of_subject`. Svět se staví
+jednou v `on_start`, takže měřené požadavky jsou čtení.
+
+```bash
+./stack.sh loadtest rust 20 60s
+./stack.sh compare 20 60s
+```
+
+Naměřeno na jednom hostiteli, 20 uživatelů, 60 s, 200 itemů a 20 subjektů:
+
+| implementace | requestů | chyb | avg ms | p95 ms |
+| --- | --- | --- | --- | --- |
+| python | 2062 | 0 | 377 | 600 |
+| dotnet | 8469 | 0 | 69 | 140 |
+| rust | 11924 | 0 | 44 | 99 |
+
+Čísla jsou srovnání implementací na jednom stroji, ne kapacitní tvrzení.
+Reprodukovatelné přes `./stack.sh compare`; surová CSV jsou v
+`loadtest/results/`.
+
+### Ověření
+
+```text
+conformance OK against http://localhost:8001   (python)
+conformance OK against http://localhost:8002   (dotnet)
+conformance OK against http://localhost:8003   (rust)
+```
+
+Každá implementace prošla všech 1146 očekávání. Python sada: 281 passed,
+45 skipped (skipped jsou testy vyžadující `AUTH_CORE_TEST_POSTGRES` a
+conformance vyžadující běžící stack).
+
+### Nekompatibility
+
+* Zdrojový kód se přesunul z `src/` a `tests/` do `implementations/python/`.
+* `RoleTypeCreate` přijímá volitelné `id`, aby testovací runner mohl stavět svět
+  s identifikátory, které zná předem.
+* `RBACService.CreateRoleType` generuje `id`, když ho volající nedodá.
+
+---
 ## 2026-12-13 – auth_core v07, příprava prvního nasazení
 
 Cílem nebyla nová funkcionalita, ale provozuschopnost. Autorizační sémantika se

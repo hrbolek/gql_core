@@ -1,0 +1,3 @@
+# Build context of the load test image.
+**/__pycache__
+**/*.pyc

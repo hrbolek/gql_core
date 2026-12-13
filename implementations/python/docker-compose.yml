@@ -1,29 +1,18 @@
-# auth_core - pilot deployment.
+# auth_core - Python implementation stack.
 #
-# Two services: the authorization service and its PostgreSQL database. The
-# database port is not published: only the service reaches it, over the compose
-# network. The service port is published on the host so an integrating
-# application can call it.
+# One implementation, one database. The database is reachable only from this
+# stack's network, so the Python, C# and Rust stacks cannot see each other's
+# data even though they run on the same host.
 #
 # Start:
 #
-#   cp .env.example .env      # then edit the secrets
-#   docker compose up -d --build
-#   docker compose ps
-#   curl http://localhost:8000/health
+#   docker compose -f implementations/python/docker-compose.yml up -d --build
+#   curl http://localhost:8001/health
 #
-# Stop (keeps the data):
-#
-#   docker compose down
-#
-# Stop and delete the data (destructive, never part of a normal deployment):
-#
-#   docker compose down -v
-#
-# The database volume is named, so `docker compose down` keeps the data and a
-# restart of the stack finds it again.
+# The stack is normally started by the root `docker-compose.yml`, which includes
+# this file. Running it on its own is useful when working on one implementation.
 
-name: auth_core
+name: auth_core_python
 
 services:
   db:
@@ -33,7 +22,7 @@ services:
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD must be set}
       POSTGRES_DB: ${POSTGRES_DB:-auth_core}
     volumes:
-      - auth_core_data:/var/lib/postgresql/data
+      - python_data:/var/lib/postgresql/data
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-auth_core} -d ${POSTGRES_DB:-auth_core}"]
       interval: 10s
@@ -41,9 +30,26 @@ services:
       retries: 5
       start_period: 10s
     restart: unless-stopped
-    # No published port on purpose: the database is reachable only from the
-    # compose network. Use `docker compose exec db psql ...` when you need a
-    # shell.
+    # No published port: the database is reachable only from this stack.
+
+  # Applies the shared schema before the API starts. The schema is the same file
+  # for every implementation, so the three stacks cannot drift apart.
+  migrate:
+    image: postgres:17-alpine
+    environment:
+      PGPASSWORD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD must be set}
+    volumes:
+      - ../../contract:/contract:ro
+    command:
+      - sh
+      - -c
+      - |
+        psql -h db -U ${POSTGRES_USER:-auth_core} -d ${POSTGRES_DB:-auth_core} \
+             -v ON_ERROR_STOP=1 -f /contract/schema.sql
+    depends_on:
+      db:
+        condition: service_healthy
+    restart: "no"
 
   auth_core:
     build:
@@ -54,23 +60,20 @@ services:
       POSTGRES_USER: ${POSTGRES_USER:-auth_core}
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD must be set}
       POSTGRES_DB: ${POSTGRES_DB:-auth_core}
-      # The schema is created when missing. It is never dropped and demo data is
-      # never inserted: both would be destructive in a deployment.
-      DB_MAKE_UP: "True"
+      # The schema is created by the `migrate` service from the shared contract,
+      # so the application never creates or drops it.
+      DB_MAKE_UP: "False"
       DB_MAKE_DROP: "False"
       DB_SEED: "False"
-      # Refuse to serve when the materialized paths disagree with parent_id.
       DB_CHECK_PATHS: "True"
-      # Write endpoints are mounted only when this is set. Leave it unset and
-      # the admin API does not exist at all.
       ADMIN_API_KEY: ${ADMIN_API_KEY:?ADMIN_API_KEY must be set}
       API_REQUEST_TIMEOUT: ${API_REQUEST_TIMEOUT:-30}
     ports:
-      - "${AUTH_CORE_PORT:-8000}:8000"
+      - "${PYTHON_PORT:-8001}:8000"
     depends_on:
-      db:
-        condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
     restart: unless-stopped
 
 volumes:
-  auth_core_data:
+  python_data:

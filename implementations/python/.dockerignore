@@ -1,0 +1,7 @@
+# Build context of the Python implementation.
+**/__pycache__
+**/*.pyc
+.pytest_cache
+.coverage
+.venv
+tests

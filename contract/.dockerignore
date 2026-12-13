@@ -1,0 +1,4 @@
+# Build context of the schema image.
+**/*.md
+**/*.json
+schema.generated.sql

@@ -119,8 +119,17 @@ class RoleRead(BaseModel):
 
 
 class RoleTypeCreate(BaseModel):
-    """Payload for creating a role type."""
+    """Payload for creating a role type.
 
+    ``id`` may be supplied so a caller can build a world with identifiers it
+    already knows, which is what the conformance runner does. When omitted, the
+    service generates one.
+    """
+
+    id: uuid.UUID | None = Field(
+        default=None,
+        description="Identifier of the role type; generated when omitted",
+    )
     name: str
     parent_id: uuid.UUID | None = None
 

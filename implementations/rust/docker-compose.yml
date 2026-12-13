@@ -1,0 +1,70 @@
+# auth_core - Rust implementation stack.
+#
+# One implementation, one database. The database is reachable only from this
+# stack's network, so the Python, C# and Rust stacks cannot see each other's
+# data even though they run on the same host.
+#
+# Start:
+#
+#   docker compose -f implementations/rust/docker-compose.yml up -d --build
+#   curl http://localhost:8003/health
+
+name: auth_core_rust
+
+services:
+  db:
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-auth_core}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD must be set}
+      POSTGRES_DB: ${POSTGRES_DB:-auth_core}
+    volumes:
+      - rust_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-auth_core} -d ${POSTGRES_DB:-auth_core}"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
+    restart: unless-stopped
+
+  # Applies the shared schema before the API starts. The schema is the same file
+  # for every implementation, so the three stacks cannot drift apart.
+  migrate:
+    image: postgres:17-alpine
+    environment:
+      PGPASSWORD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD must be set}
+    volumes:
+      - ../../contract:/contract:ro
+    command:
+      - sh
+      - -c
+      - |
+        psql -h db -U ${POSTGRES_USER:-auth_core} -d ${POSTGRES_DB:-auth_core} \
+             -v ON_ERROR_STOP=1 -f /contract/schema.sql
+    depends_on:
+      db:
+        condition: service_healthy
+    restart: "no"
+
+  auth_core:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    environment:
+      POSTGRES_HOST: db:5432
+      POSTGRES_USER: ${POSTGRES_USER:-auth_core}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD must be set}
+      POSTGRES_DB: ${POSTGRES_DB:-auth_core}
+      DB_CHECK_PATHS: "True"
+      ADMIN_API_KEY: ${ADMIN_API_KEY:?ADMIN_API_KEY must be set}
+      RUST_LOG: ${RUST_LOG:-info}
+    ports:
+      - "${RUST_PORT:-8003}:8000"
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+    restart: unless-stopped
+
+volumes:
+  rust_data:

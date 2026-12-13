@@ -1,0 +1,255 @@
+# auth_core - self-sufficient test deployment.
+#
+# This file is enough on its own. It needs no checkout on the host, no bind
+# mounts and no environment variables: every value has a working default, and
+# every file the services need is baked into an image.
+#
+#   docker compose up -d
+#   docker compose ps
+#
+#   curl http://localhost:8001/health   # python
+#   curl http://localhost:8002/health   # dotnet
+#   curl http://localhost:8003/health   # rust
+#
+#   docker compose --profile loadtest up -d locust
+#   open http://localhost:8089
+#
+# The defaults are test values, not secrets: the database password is
+# `auth_core_test` and the admin key is `test-admin-key`. They are deliberately
+# visible, because a test deployment that silently generated a random password
+# would be impossible to inspect. A real deployment sets them through the
+# environment; see `docker-compose.yml`.
+#
+# What makes it self-sufficient
+# -----------------------------
+# * The schema is baked into `ghcr.io/hrbolek/auth_core-schema`, so the `migrate`
+#   services do not bind-mount `./contract` from the host.
+# * The locustfile is baked into `ghcr.io/hrbolek/auth_core-locust`.
+# * Every environment variable has a default, so `docker compose up` works in an
+#   empty directory with only this file.
+#
+# The three implementations run from published images. Each has its own database
+# and its own network, so they cannot see each other's data. The Locust container
+# is the only one that joins all three networks.
+
+name: auth_core_test
+
+# ---------------------------------------------------------------- test defaults
+#
+# Overridable, but not required. `docker compose up` with no environment at all
+# uses these values.
+
+x-test-env: &test-env
+  POSTGRES_USER: ${POSTGRES_USER:-auth_core}
+  POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-auth_core_test}
+  POSTGRES_DB: ${POSTGRES_DB:-auth_core}
+  ADMIN_API_KEY: ${ADMIN_API_KEY:-test-admin-key}
+
+x-postgres: &postgres
+  image: postgres:17-alpine
+  environment:
+    POSTGRES_USER: ${POSTGRES_USER:-auth_core}
+    POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-auth_core_test}
+    POSTGRES_DB: ${POSTGRES_DB:-auth_core}
+  healthcheck:
+    test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-auth_core} -d ${POSTGRES_DB:-auth_core}"]
+    interval: 10s
+    timeout: 5s
+    retries: 5
+    start_period: 10s
+  restart: unless-stopped
+
+# Applies the shared schema before the API starts. The schema comes from the
+# image, not from a host mount, so the deployment needs no checkout.
+#
+# `pg_isready` reports ready a moment before the database accepts connections, so
+# the first `psql` can still fail with "the database system is starting up". The
+# retry loop makes the step reliable without weakening the healthcheck.
+x-migrate: &migrate
+  image: ghcr.io/hrbolek/auth_core-schema:${AUTH_CORE_TAG:-latest}
+  environment:
+    PGPASSWORD: ${POSTGRES_PASSWORD:-auth_core_test}
+  restart: "no"
+
+x-auth-core-env: &auth-core-env
+  POSTGRES_USER: ${POSTGRES_USER:-auth_core}
+  POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-auth_core_test}
+  POSTGRES_DB: ${POSTGRES_DB:-auth_core}
+  DB_CHECK_PATHS: "True"
+  ADMIN_API_KEY: ${ADMIN_API_KEY:-test-admin-key}
+
+services:
+  # ============================================================== python
+  db-python:
+    <<: *postgres
+    volumes:
+      - python_data:/var/lib/postgresql/data
+    networks:
+      - python
+
+  migrate-python:
+    <<: *migrate
+    command:
+      - sh
+      - -c
+      - |
+        until psql -h db-python -U ${POSTGRES_USER:-auth_core} -d ${POSTGRES_DB:-auth_core} \
+                   -v ON_ERROR_STOP=1 -f /contract/schema.sql; do
+          echo 'database not ready, retrying in 2s'
+          sleep 2
+        done
+    depends_on:
+      db-python:
+        condition: service_healthy
+    networks:
+      - python
+
+  auth-python:
+    image: ghcr.io/hrbolek/auth_core-python:${AUTH_CORE_TAG:-latest}
+    environment:
+      <<: *auth-core-env
+      POSTGRES_HOST: db-python:5432
+      DB_MAKE_UP: "False"
+      DB_MAKE_DROP: "False"
+      DB_SEED: "False"
+      API_REQUEST_TIMEOUT: ${API_REQUEST_TIMEOUT:-30}
+    ports:
+      - "${PYTHON_PORT:-8001}:8000"
+    depends_on:
+      migrate-python:
+        condition: service_completed_successfully
+    restart: unless-stopped
+    networks:
+      - python
+
+  # ============================================================== dotnet
+  db-dotnet:
+    <<: *postgres
+    volumes:
+      - dotnet_data:/var/lib/postgresql/data
+    networks:
+      - dotnet
+
+  migrate-dotnet:
+    <<: *migrate
+    command:
+      - sh
+      - -c
+      - |
+        until psql -h db-dotnet -U ${POSTGRES_USER:-auth_core} -d ${POSTGRES_DB:-auth_core} \
+                   -v ON_ERROR_STOP=1 -f /contract/schema.sql; do
+          echo 'database not ready, retrying in 2s'
+          sleep 2
+        done
+    depends_on:
+      db-dotnet:
+        condition: service_healthy
+    networks:
+      - dotnet
+
+  auth-dotnet:
+    image: ghcr.io/hrbolek/auth_core-dotnet:${AUTH_CORE_TAG:-latest}
+    environment:
+      <<: *auth-core-env
+      POSTGRES_HOST: db-dotnet:5432
+    ports:
+      - "${DOTNET_PORT:-8002}:8000"
+    depends_on:
+      migrate-dotnet:
+        condition: service_completed_successfully
+    restart: unless-stopped
+    networks:
+      - dotnet
+
+  # ================================================================ rust
+  db-rust:
+    <<: *postgres
+    volumes:
+      - rust_data:/var/lib/postgresql/data
+    networks:
+      - rust
+
+  migrate-rust:
+    <<: *migrate
+    command:
+      - sh
+      - -c
+      - |
+        until psql -h db-rust -U ${POSTGRES_USER:-auth_core} -d ${POSTGRES_DB:-auth_core} \
+                   -v ON_ERROR_STOP=1 -f /contract/schema.sql; do
+          echo 'database not ready, retrying in 2s'
+          sleep 2
+        done
+    depends_on:
+      db-rust:
+        condition: service_healthy
+    networks:
+      - rust
+
+  auth-rust:
+    image: ghcr.io/hrbolek/auth_core-rust:${AUTH_CORE_TAG:-latest}
+    environment:
+      <<: *auth-core-env
+      POSTGRES_HOST: db-rust:5432
+      RUST_LOG: ${RUST_LOG:-info}
+    ports:
+      - "${RUST_PORT:-8003}:8000"
+    depends_on:
+      migrate-rust:
+        condition: service_completed_successfully
+    restart: unless-stopped
+    networks:
+      - rust
+
+  # ============================================================ load test
+  #
+  # One image, one locustfile, three user classes. All three implementations are
+  # exercised in the same run, so the Locust table compares them side by side.
+  #
+  # The run is driven by the `AuthCoreShape` staircase in the locustfile, not by
+  # `-u`/`-r`/`-t`: every implementation sees the same user count at the same
+  # second, which is what makes the table comparable. The staircase is per
+  # implementation, so `parallel` and `sequential` give each service the same
+  # load.
+  #
+  # The container joins every implementation network, so it reaches all three
+  # services by name. It is behind a profile: a load test is a deliberate
+  # action, not part of bringing the stack online.
+  locust:
+    image: ghcr.io/hrbolek/auth_core-locust:${AUTH_CORE_TAG:-latest}
+    profiles: ["loadtest"]
+    environment:
+      AUTH_CORE_ADMIN_KEY: ${ADMIN_API_KEY:-test-admin-key}
+      AUTH_CORE_SHAPE: ${AUTH_CORE_SHAPE:-stages}
+      AUTH_CORE_STAGES: ${AUTH_CORE_STAGES:-}
+      AUTH_CORE_MODE: ${AUTH_CORE_MODE:-parallel}
+      AUTH_CORE_SEED: ${AUTH_CORE_SEED:-20261213}
+      AUTH_CORE_ITEMS: ${AUTH_CORE_ITEMS:-200}
+      AUTH_CORE_SUBJECTS: ${AUTH_CORE_SUBJECTS:-20}
+      AUTH_CORE_CONTAINERS: ${AUTH_CORE_CONTAINERS:-5}
+      AUTH_CORE_BATCH_SIZE: ${AUTH_CORE_BATCH_SIZE:-50}
+      AUTH_CORE_PAIR_COUNT: ${AUTH_CORE_PAIR_COUNT:-5}
+      AUTH_CORE_TIMEOUT: ${AUTH_CORE_TIMEOUT:-10}
+    ports:
+      - "${LOCUST_PORT:-8089}:8089"
+    depends_on:
+      - auth-python
+      - auth-dotnet
+      - auth-rust
+    networks:
+      - python
+      - dotnet
+      - rust
+
+networks:
+  # One network per implementation. A service on `python` cannot reach a service
+  # on `dotnet`, which is what keeps the databases isolated. The load test
+  # container is the only one that joins all three.
+  python:
+  dotnet:
+  rust:
+
+volumes:
+  python_data:
+  dotnet_data:
+  rust_data:

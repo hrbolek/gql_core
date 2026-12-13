@@ -1,0 +1,290 @@
+# auth_core - all three implementations in one project.
+#
+# Three implementations of the same service, each with its own PostgreSQL, plus
+# a Locust container that load tests all three at the same time. The databases
+# are isolated: every implementation has its own database service and its own
+# network, so the Python, C# and Rust services cannot see each other's data even
+# though they run on the same host.
+#
+# Start everything:
+#
+#   cp .env.example .env      # then edit the secrets
+#   docker compose up -d
+#   docker compose ps
+#
+#   curl http://localhost:8001/health   # python
+#   curl http://localhost:8002/health   # dotnet
+#   curl http://localhost:8003/health   # rust
+#
+# Load test all three at once:
+#
+#   docker compose --profile loadtest up -d locust
+#   open http://localhost:8089
+#
+# or headless, which is what the benchmark runner does:
+#
+#   ./loadtest/run_benchmark.sh              # parallel
+#   ./loadtest/run_benchmark.sh sequential   # one implementation at a time
+#
+# The run is driven by the `AuthCoreShape` staircase in the locustfile, so no
+# `-u`/`-r`/`-t` flags are needed and every implementation sees the same load.
+# The staircase is per implementation: `AUTH_CORE_STAGES=10:30,25:30,50:60,0:5`
+# gives each service 10, 25 and 50 users, whether one or three are running.
+# `AUTH_CORE_SHAPE=off` falls back to the command line flags.
+#
+# Stop (keeps the data):
+#
+#   docker compose down
+#
+# Stop and delete every database (destructive, never part of a normal run):
+#
+#   docker compose down -v
+#
+# Images
+# ------
+# The services run published images from the GitHub Container Registry:
+#
+#   ghcr.io/hrbolek/auth_core-python
+#   ghcr.io/hrbolek/auth_core-dotnet
+#   ghcr.io/hrbolek/auth_core-rust
+#   ghcr.io/hrbolek/auth_core-locust
+#
+# `AUTH_CORE_TAG` selects the version (default `latest`). Each service also
+# carries a `build:` section, so a local change can be tested without editing
+# this file:
+#
+#   docker compose up -d --build auth-python
+#
+# `docker compose pull` forces the published images even when a local build
+# exists.
+#
+# Why one project and not three
+# -----------------------------
+# The databases are isolated by service and network, not by compose project. One
+# project means one `up`, one `down`, one `ps`, and a Locust container that can
+# reach all three implementations by name. The per-implementation compose files
+# under `implementations/` remain for working on a single language in isolation.
+
+name: auth_core
+
+x-postgres: &postgres
+  image: postgres:17-alpine
+  environment:
+    POSTGRES_USER: ${POSTGRES_USER:-auth_core}
+    POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD must be set}
+    POSTGRES_DB: ${POSTGRES_DB:-auth_core}
+  healthcheck:
+    test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-auth_core} -d ${POSTGRES_DB:-auth_core}"]
+    interval: 10s
+    timeout: 5s
+    retries: 5
+    start_period: 10s
+  restart: unless-stopped
+
+# Applies the shared schema before the API starts. The schema is the same file
+# for every implementation, so the three stacks cannot drift apart. It comes
+# from an image rather than a host mount, so the stack needs no checkout.
+x-migrate: &migrate
+  image: ghcr.io/hrbolek/auth_core-schema:${AUTH_CORE_TAG:-latest}
+  build:
+    context: ./contract
+    dockerfile: Dockerfile
+  environment:
+    PGPASSWORD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD must be set}
+  restart: "no"
+
+x-auth-core-env: &auth-core-env
+  POSTGRES_USER: ${POSTGRES_USER:-auth_core}
+  POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD must be set}
+  POSTGRES_DB: ${POSTGRES_DB:-auth_core}
+  DB_CHECK_PATHS: "True"
+  ADMIN_API_KEY: ${ADMIN_API_KEY:?ADMIN_API_KEY must be set}
+
+services:
+  # ============================================================== python
+  db-python:
+    <<: *postgres
+    volumes:
+      - python_data:/var/lib/postgresql/data
+    networks:
+      - python
+
+  migrate-python:
+    <<: *migrate
+    command:
+      - sh
+      - -c
+      - |
+        until psql -h db-python -U ${POSTGRES_USER:-auth_core} -d ${POSTGRES_DB:-auth_core} \
+                   -v ON_ERROR_STOP=1 -f /contract/schema.sql; do
+          echo 'database not ready, retrying in 2s'
+          sleep 2
+        done
+    depends_on:
+      db-python:
+        condition: service_healthy
+    networks:
+      - python
+
+  auth-python:
+    image: ghcr.io/hrbolek/auth_core-python:${AUTH_CORE_TAG:-latest}
+    build:
+      context: ./implementations/python
+      dockerfile: Dockerfile
+    environment:
+      <<: *auth-core-env
+      POSTGRES_HOST: db-python:5432
+      DB_MAKE_UP: "False"
+      DB_MAKE_DROP: "False"
+      DB_SEED: "False"
+      API_REQUEST_TIMEOUT: ${API_REQUEST_TIMEOUT:-30}
+    ports:
+      - "${PYTHON_PORT:-8001}:8000"
+    depends_on:
+      migrate-python:
+        condition: service_completed_successfully
+    restart: unless-stopped
+    networks:
+      - python
+
+  # ============================================================== dotnet
+  db-dotnet:
+    <<: *postgres
+    volumes:
+      - dotnet_data:/var/lib/postgresql/data
+    networks:
+      - dotnet
+
+  migrate-dotnet:
+    <<: *migrate
+    command:
+      - sh
+      - -c
+      - |
+        until psql -h db-dotnet -U ${POSTGRES_USER:-auth_core} -d ${POSTGRES_DB:-auth_core} \
+                   -v ON_ERROR_STOP=1 -f /contract/schema.sql; do
+          echo 'database not ready, retrying in 2s'
+          sleep 2
+        done
+    depends_on:
+      db-dotnet:
+        condition: service_healthy
+    networks:
+      - dotnet
+
+  auth-dotnet:
+    image: ghcr.io/hrbolek/auth_core-dotnet:${AUTH_CORE_TAG:-latest}
+    build:
+      context: ./implementations/dotnet
+      dockerfile: Dockerfile
+    environment:
+      <<: *auth-core-env
+      POSTGRES_HOST: db-dotnet:5432
+    ports:
+      - "${DOTNET_PORT:-8002}:8000"
+    depends_on:
+      migrate-dotnet:
+        condition: service_completed_successfully
+    restart: unless-stopped
+    networks:
+      - dotnet
+
+  # ================================================================ rust
+  db-rust:
+    <<: *postgres
+    volumes:
+      - rust_data:/var/lib/postgresql/data
+    networks:
+      - rust
+
+  migrate-rust:
+    <<: *migrate
+    command:
+      - sh
+      - -c
+      - |
+        until psql -h db-rust -U ${POSTGRES_USER:-auth_core} -d ${POSTGRES_DB:-auth_core} \
+                   -v ON_ERROR_STOP=1 -f /contract/schema.sql; do
+          echo 'database not ready, retrying in 2s'
+          sleep 2
+        done
+    depends_on:
+      db-rust:
+        condition: service_healthy
+    networks:
+      - rust
+
+  auth-rust:
+    image: ghcr.io/hrbolek/auth_core-rust:${AUTH_CORE_TAG:-latest}
+    build:
+      context: ./implementations/rust
+      dockerfile: Dockerfile
+    environment:
+      <<: *auth-core-env
+      POSTGRES_HOST: db-rust:5432
+      RUST_LOG: ${RUST_LOG:-info}
+    ports:
+      - "${RUST_PORT:-8003}:8000"
+    depends_on:
+      migrate-rust:
+        condition: service_completed_successfully
+    restart: unless-stopped
+    networks:
+      - rust
+
+  # ============================================================ load test
+  #
+  # One image, one locustfile, three user classes. All three implementations are
+  # exercised in the same run, so the Locust table compares them side by side
+  # without changing this file or restarting anything.
+  #
+  # The run is driven by the `AuthCoreShape` staircase in the locustfile, not by
+  # `-u`/`-r`/`-t`: every implementation sees the same user count at the same
+  # second, which is what makes the table comparable. The staircase is per
+  # implementation, so `parallel` and `sequential` give each service the same
+  # load.
+  #
+  # The container joins every implementation network, so it reaches all three
+  # services by name. It is behind a profile: a load test is a deliberate
+  # action, not part of bringing the stack online.
+  locust:
+    image: ghcr.io/hrbolek/auth_core-locust:${AUTH_CORE_TAG:-latest}
+    build:
+      context: ./loadtest
+      dockerfile: Dockerfile
+    profiles: ["loadtest"]
+    environment:
+      AUTH_CORE_ADMIN_KEY: ${ADMIN_API_KEY:?ADMIN_API_KEY must be set}
+      AUTH_CORE_SHAPE: ${AUTH_CORE_SHAPE:-stages}
+      AUTH_CORE_STAGES: ${AUTH_CORE_STAGES:-}
+      AUTH_CORE_MODE: ${AUTH_CORE_MODE:-parallel}
+      AUTH_CORE_SEED: ${AUTH_CORE_SEED:-20261213}
+      AUTH_CORE_ITEMS: ${AUTH_CORE_ITEMS:-200}
+      AUTH_CORE_SUBJECTS: ${AUTH_CORE_SUBJECTS:-20}
+      AUTH_CORE_CONTAINERS: ${AUTH_CORE_CONTAINERS:-5}
+      AUTH_CORE_BATCH_SIZE: ${AUTH_CORE_BATCH_SIZE:-50}
+      AUTH_CORE_PAIR_COUNT: ${AUTH_CORE_PAIR_COUNT:-5}
+      AUTH_CORE_TIMEOUT: ${AUTH_CORE_TIMEOUT:-10}
+    ports:
+      - "${LOCUST_PORT:-8089}:8089"
+    depends_on:
+      - auth-python
+      - auth-dotnet
+      - auth-rust
+    networks:
+      - python
+      - dotnet
+      - rust
+
+networks:
+  # One network per implementation. A service on `python` cannot reach a service
+  # on `dotnet`, which is what keeps the databases isolated. The load test
+  # container is the only one that joins all three.
+  python:
+  dotnet:
+  rust:
+
+volumes:
+  python_data:
+  dotnet_data:
+  rust_data:

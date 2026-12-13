@@ -372,6 +372,15 @@ class ItemService(BaseService[IDLoader[ItemModel]]):
                 location="ItemService.DeleteSafely",
             )
 
+        # A type is a joined-table subclass: its row in `item_types` carries a
+        # foreign key to `items`, so the item row cannot be deleted while the
+        # type row exists. Deleting a type therefore means deleting both, in
+        # this order. Without this a type could never be removed, and a repeated
+        # benchmark run would accumulate them.
+        await session.execute(
+            sqlalchemy.delete(ItemTypeModel).where(ItemTypeModel.id == item_id)
+        )
+
         await session.delete(item)
         await session.flush()
 

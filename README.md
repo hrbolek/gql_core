@@ -3,6 +3,56 @@
 Základní datový model pro federaci UOIS. Obsahuje systémové entity, na kterých
 staví ostatní kontejnery federace.
 
+## Implementace
+
+Služba existuje ve třech implementacích nad jedním kontraktem:
+
+| Implementace | Technologie | Port | Zdroj |
+| --- | --- | --- | --- |
+| Python | FastAPI + SQLAlchemy | 8001 | [implementations/python](implementations/python) |
+| C# | ASP.NET Core + Npgsql | 8002 | [implementations/dotnet](implementations/dotnet) |
+| Rust | Axum + sqlx | 8003 | [implementations/rust](implementations/rust) |
+
+Kontrakt je v [contract](contract): schéma databáze, OpenAPI a soubor
+očekávaných autorizačních odpovědí. Všechny tři implementace procházejí stejným
+conformance testem, takže se nemohou rozejít v sémantice.
+
+```bash
+cp .env.example .env      # upravte tajemství
+./stack.sh up             # spustí všechny tři, každou s vlastní databází
+./stack.sh status
+./stack.sh conformance    # ověří kontrakt na všech třech
+./stack.sh benchmark      # schodišťový zátěžový test všech tří v jednom běhu
+```
+
+Pro testovací nasazení bez konfigurace stačí jeden soubor:
+
+```bash
+mkdir auth_core_test && cd auth_core_test
+curl -O https://raw.githubusercontent.com/hrbolek/gql_core/main/docker-compose.example.yml
+mv docker-compose.example.yml docker-compose.yml
+docker compose up -d
+docker compose --profile loadtest up -d locust
+```
+
+`docker-compose.example.yml` nepotřebuje žádný mount ani env vars: schéma i
+locustfile jsou zapečené v image a každá proměnná má testovací výchozí hodnotu.
+
+Nasazení používá publikované image z GitHub Container Registry
+(`ghcr.io/hrbolek/auth_core-{python,dotnet,rust,locust,schema}`). Verzi vybírá
+`AUTH_CORE_TAG`:
+
+```bash
+AUTH_CORE_TAG=1.0.0 ./stack.sh pull
+```
+
+Image publikuje workflow
+[.github/workflows/publish-images.yml](.github/workflows/publish-images.yml):
+nejdřív ověří každou implementaci, pak publikuje, pak spustí publikované image
+a ověří na nich kontrakt.
+
+Podrobnosti: [IMPLEMENTATIONS.md](IMPLEMENTATIONS.md).
+
 ## Systémové entity
 
 - **ITEM** (`items`)
@@ -132,7 +182,7 @@ subjekt nebo typ role, takže osiřelý autorizační záznam nemůže vzniknout
 Dřívější verze `subject_id` cizí klíč neměl, protože `uoishelpers`
 `prepareSelect` staví join bez `ON` klauzule a dva cizí klíče do `items` by ho
 udělaly nejednoznačným. Ten filtr je nahrazen vlastní implementací
-(`src/DBDefinitions/filters.py`), která joinuje přes `primaryjoin` relationship,
+(`implementations/python/src/DBDefinitions/filters.py`), která joinuje přes `primaryjoin` relationship,
 takže nejednoznačnost nevadí a integrita může být v databázi.
 
 ### Materializovaná cesta
@@ -147,13 +197,13 @@ potomků.
 ```text
 GraphQL resolver        (jiný kontejner federace)
   ↓ HTTP
-ApiDefinitions          src/ApiDefinitions
+ApiDefinitions          implementations/python/src/ApiDefinitions
   ↓
-Service                 src/ServiceDefinitions
+Service                 implementations/python/src/ServiceDefinitions
   ↓
-Dataloader              src/Dataloaders
+Dataloader              implementations/python/src/Dataloaders
   ↓
-DBDefinitions           src/DBDefinitions
+DBDefinitions           implementations/python/src/DBDefinitions
 ```
 
 GraphQL vrstva nesahá na loadery ani na DB modely, volá pouze service. Core běží
@@ -353,7 +403,7 @@ význam je stejný jako u `GET /items/{id}/subjects/{sid}/operations`.
 
 ### Klientská knihovna
 
-Pro integraci je k dispozici tenký klient `src/AuthzClient`:
+Pro integraci je k dispozici tenký klient `implementations/python/src/AuthzClient`:
 
 ```python
 from src.AuthzClient import AuthzClient, PairQuery
@@ -963,7 +1013,11 @@ pip install -r requirements-dev.txt
 
 ### Testy
 
+Testy Python implementace žijí v `implementations/python/tests`. Spouštějí se
+odtud:
+
 ```bash
+cd implementations/python
 python -m pytest
 ```
 
@@ -1054,4 +1108,4 @@ tests/
 ```
 
 Podrobnosti k DB vrstvě, CLI, service vrstvě a konvencím modelů jsou v
-[src/DBDefinitions/README.md](src/DBDefinitions/README.md).
+[implementations/python/src/DBDefinitions/README.md](implementations/python/src/DBDefinitions/README.md).

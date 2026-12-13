@@ -230,9 +230,16 @@ class RBACService(BaseService):
 
     @classmethod
     async def CreateRoleType(cls, ctx: ServiceContext, role_type: RoleTypeModel) -> RoleTypeModel:
-        """Insert a role type."""
+        """Insert a role type.
+
+        ``id`` may be supplied by the caller, which lets a test build a world
+        with identifiers it already knows. When omitted, one is generated.
+        """
         if role_type.parent_id is not None:
             await cls._EnsureRoleTypeExists(ctx, role_type.parent_id)
+
+        if getattr(role_type, "id", None) is None:
+            role_type.id = uuid.uuid4()
 
         session = cls.getSession(ctx)
         session.add(role_type)

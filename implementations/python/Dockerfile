@@ -1,19 +1,19 @@
 # syntax=docker/dockerfile:1
 #
-# auth_core - production image.
+# auth_core - Python implementation, production image.
 #
-# The image contains the application and its dependencies only. The code is
-# copied in, not mounted: a deployment runs exactly what was built. The
-# development image (`.devcontainer/Dockerfile.dev`) is a separate file and is
-# not used here.
+# The build context is `implementations/python`, so the image contains only this
+# implementation. The shared contract (`contract/`) is not baked in: the schema
+# is applied by the `migrate` service of the stack, and the conformance file is
+# mounted into the test runner.
 #
 # Build:
 #
-#   docker build -t auth_core:rc1 .
+#   docker build -t auth_core-python:rc1 implementations/python
 #
 # The container runs as an unprivileged user and starts uvicorn directly. It
 # never drops the database and never seeds demo data: both are opt-in through
-# environment variables and are off by default in `docker-compose.yml`.
+# environment variables and are off by default in the stack compose file.
 
 ARG PYTHON_IMAGE=python:3.13-slim-bookworm
 

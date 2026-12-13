@@ -31,9 +31,21 @@ data.json
 
 **/__pycache__
 
+# Build output of the compiled implementations.
+implementations/rust/target
+implementations/dotnet/**/bin
+implementations/dotnet/**/obj
+
+# Raw Locust results. The comparison is reproducible with `./stack.sh compare`;
+# the CSVs are output, not source.
+loadtest/results
+
 /.venv
 /.cache
+/.pytest_cache
 /.copilot
 /.vscode-server
+/.dotnet
+/.hypothesis
 /.config
 **/*.zip

@@ -56,7 +56,7 @@ async def create_role_type(
     """Create a role type."""
     entity = await ctx.Services.RBACService.CreateRoleType(
         ctx,
-        RoleTypeModel(name=payload.name, parent_id=payload.parent_id),
+        RoleTypeModel(id=payload.id, name=payload.name, parent_id=payload.parent_id),
     )
     await ctx.loaders.session.commit()
     return entity

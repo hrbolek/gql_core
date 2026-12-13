@@ -1,0 +1,46 @@
+[package]
+name = "auth_core"
+version = "1.0.0"
+edition = "2021"
+rust-version = "1.82"
+description = "Authorization service - Rust implementation of the auth_core contract"
+license = "MIT"
+
+[dependencies]
+# Web framework. Axum is the smallest of the mature options and its extractors
+# map directly onto the contract's query and body shapes.
+axum = "0.8"
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "signal"] }
+
+# PostgreSQL. sqlx checks queries at compile time only when the database is
+# reachable during the build; the queries here are dynamic (the filter set
+# varies), so the runtime API is used and the schema is the contract.
+sqlx = { version = "0.8", default-features = false, features = [
+    "runtime-tokio",
+    "tls-rustls",
+    "postgres",
+    "uuid",
+    "chrono",
+] }
+
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+uuid = { version = "1", features = ["serde", "v4"] }
+chrono = { version = "0.4", features = ["serde"] }
+
+# Constant time comparison of the admin key.
+subtle = "2"
+
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+
+[dev-dependencies]
+tokio = { version = "1", features = ["full"] }
+
+[profile.release]
+# A smaller, faster binary; the service is I/O bound so the extra build time is
+# paid once in the image build.
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+strip = true
