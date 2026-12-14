@@ -217,10 +217,10 @@ services:
   # action, not part of bringing the stack online.
   locust:
     image: ghcr.io/hrbolek/auth_core-locust:${AUTH_CORE_TAG:-latest}
-    profiles: ["loadtest"]
+    # profiles: ["loadtest"]
     environment:
       AUTH_CORE_ADMIN_KEY: ${ADMIN_API_KEY:-test-admin-key}
-      AUTH_CORE_SHAPE: ${AUTH_CORE_SHAPE:-stages}
+      
       AUTH_CORE_STAGES: ${AUTH_CORE_STAGES:-}
       AUTH_CORE_MODE: ${AUTH_CORE_MODE:-parallel}
       AUTH_CORE_SEED: ${AUTH_CORE_SEED:-20261213}
@@ -230,6 +230,10 @@ services:
       AUTH_CORE_BATCH_SIZE: ${AUTH_CORE_BATCH_SIZE:-50}
       AUTH_CORE_PAIR_COUNT: ${AUTH_CORE_PAIR_COUNT:-5}
       AUTH_CORE_TIMEOUT: ${AUTH_CORE_TIMEOUT:-10}
+
+      LOCUST_USERCLASS_PICKER: "true"
+      AUTH_CORE_SHAPE: "off"
+      # AUTH_CORE_SHAPE: ${AUTH_CORE_SHAPE:-stages}
     ports:
       - "${LOCUST_PORT:-8089}:8089"
     depends_on:
